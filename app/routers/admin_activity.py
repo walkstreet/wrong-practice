@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app import crud, models, schemas
 from app.deps import get_db, require
 from app.permissions import Permission
+from app.services.ai_usage import summarize_ai_usage
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-activity"])
 
@@ -27,6 +28,18 @@ def list_activity_logs(
     return schemas.ActivityLogListOut(
         total=total,
         items=[crud.serialize_activity_log(item) for item in items],
+    )
+
+
+@router.get("/ai-usage", response_model=schemas.AiUsageSummaryOut)
+def ai_usage_summary(
+    grain: str = "total",
+    actor_username: str | None = None,
+    db: Session = Depends(get_db),
+    _actor=require(Permission.AUDIT_VIEW),
+) -> schemas.AiUsageSummaryOut:
+    return schemas.AiUsageSummaryOut.model_validate(
+        summarize_ai_usage(db, grain=grain, actor_username=actor_username)
     )
 
 

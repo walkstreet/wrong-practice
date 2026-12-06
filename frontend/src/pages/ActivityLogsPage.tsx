@@ -6,12 +6,13 @@ import { useEffect, useState } from "react";
 
 import {
   approveQuestionClaim,
+  getAiUsageSummary,
   listActivityLogs,
   listQuestionClaims,
   rejectQuestionClaim,
   revokeQuestionClaim,
 } from "../api";
-import type { ActivityLog, ClaimRequestStatus, QuestionClaimRequest } from "../types";
+import type { ActivityLog, AiUsageSummary, ClaimRequestStatus, QuestionClaimRequest } from "../types";
 import { formatDateTimeLocal } from "../utils/datetime";
 import { CLAIM_STATUS_LABELS, claimStatusLabel } from "../utils/labels";
 
@@ -54,7 +55,21 @@ const CLAIM_PILLS: { label: string; value: ClaimRequestStatus | "" }[] = [
   { label: CLAIM_STATUS_LABELS.rejected, value: "rejected" },
 ];
 
-type ActivityTab = "claims" | "logs";
+type ActivityTab = "claims" | "logs" | "usage";
+type UsageGrain = "total" | "week" | "day";
+type UsageView = "detail" | "feature" | "rank";
+
+const USAGE_GRAINS: { label: string; value: UsageGrain }[] = [
+  { label: "总用量", value: "total" },
+  { label: "每周", value: "week" },
+  { label: "每日", value: "day" },
+];
+
+function usageRankTitle(grain: UsageGrain) {
+  if (grain === "week") return "近 8 周用户排名";
+  if (grain === "day") return "近 14 天用户排名";
+  return "用户用量排名";
+}
 
 function getApiErrorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error) && typeof error.response?.data?.detail === "string") {
@@ -66,10 +81,12 @@ function getApiErrorMessage(error: unknown, fallback: string): string {
 export default function ActivityLogsPage() {
   const [tab, setTab] = useState<ActivityTab>("claims");
   const [logForm] = Form.useForm<{ action?: string; actor_username?: string }>();
+  const [usageForm] = Form.useForm<{ actor_username?: string }>();
   const [claimForm] = Form.useForm<{ status?: ClaimRequestStatus | "" }>();
   const claimStatus = Form.useWatch("status", claimForm) ?? "";
   const logAction = Form.useWatch("action", logForm);
   const logActor = Form.useWatch("actor_username", logForm);
+  const usageActor = Form.useWatch("actor_username", usageForm);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [logTotal, setLogTotal] = useState(0);
   const [logPage, setLogPage] = useState(1);
@@ -83,6 +100,10 @@ export default function ActivityLogsPage() {
   const [reviewing, setReviewing] = useState<{ item: QuestionClaimRequest; approved: boolean } | null>(null);
   const [reviewNote, setReviewNote] = useState("");
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [usageGrain, setUsageGrain] = useState<UsageGrain>("total");
+  const [usageView, setUsageView] = useState<UsageView>("feature");
+  const [usage, setUsage] = useState<AiUsageSummary | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
 
   const claimFilterCount = claimStatus ? 1 : 0;
   const logFilterCount = [logAction, logActor].filter((value) => value !== undefined && value !== null && value !== "").length;
@@ -125,6 +146,19 @@ export default function ActivityLogsPage() {
       message.error("加载公共库申请失败");
     } finally {
       setClaimLoading(false);
+    }
+  }
+
+  async function fetchUsage(grain: UsageGrain = usageGrain, actor?: string) {
+    const raw = actor !== undefined ? actor : usageForm.getFieldValue("actor_username");
+    const name = typeof raw === "string" ? raw.trim() : "";
+    setUsageLoading(true);
+    try {
+      setUsage(await getAiUsageSummary({ grain, actor_username: name || undefined }));
+    } catch {
+      message.error("加载 AI 用量失败");
+    } finally {
+      setUsageLoading(false);
     }
   }
 
@@ -270,10 +304,79 @@ export default function ActivityLogsPage() {
             >
               行为记录
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "usage"}
+              className={tab === "usage" ? "is-active" : undefined}
+              onClick={() => {
+                setTab("usage");
+                if (!usage) fetchUsage().catch(() => undefined);
+              }}
+            >
+              AI 用量
+            </button>
           </div>
         </div>
 
-        {tab === "claims" ? (
+        {tab === "usage" ? (
+          <div className="list-filter-secondary">
+            <Form form={usageForm}>
+              <div className="list-filter-fields is-usage">
+                <div className="list-filter-field">
+                  <span className="list-filter-kicker">统计</span>
+                  <div className="list-filter-pills" role="radiogroup" aria-label="用量统计">
+                    {USAGE_GRAINS.map((item) => {
+                      const active = usageGrain === item.value;
+                      return (
+                        <button
+                          key={item.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`list-filter-pill${active ? " is-active" : ""}`}
+                          onClick={() => {
+                            if (active) return;
+                            setUsageGrain(item.value);
+                            setUsageView(item.value === "total" ? (usageView === "detail" ? "feature" : usageView) : "detail");
+                            fetchUsage(item.value).catch(() => undefined);
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className={`list-filter-field${usageActor ? " is-filled" : ""}`}>
+                  <span className="list-filter-kicker">用户</span>
+                  <Form.Item name="actor_username">
+                    <Input
+                      allowClear
+                      placeholder="回车筛选用户名"
+                      onPressEnter={(event) => fetchUsage(usageGrain, event.currentTarget.value).catch(() => undefined)}
+                      onChange={(event) => {
+                        if (!event.target.value) fetchUsage(usageGrain, "").catch(() => undefined);
+                      }}
+                    />
+                  </Form.Item>
+                </div>
+              </div>
+            </Form>
+            {usageActor ? (
+              <button
+                type="button"
+                className="list-filter-reset"
+                onClick={() => {
+                  usageForm.resetFields();
+                  fetchUsage(usageGrain, "").catch(() => undefined);
+                }}
+              >
+                清除条件
+              </button>
+            ) : null}
+          </div>
+        ) : tab === "claims" ? (
           <div className="list-filter-primary is-solo">
             <div className="list-filter-row">
               <span className="list-filter-kicker">状态</span>
@@ -367,6 +470,123 @@ export default function ActivityLogsPage() {
         </Form>
       </div>
 
+      {tab === "usage" ? (
+        <>
+          <div className="list-results">
+            <div className="list-results-head">
+              <div className="list-results-meta">
+                用量{usage?.actor_username ? ` · ${usage.actor_username}` : ""}
+              </div>
+            </div>
+            <div className="list-usage-stats">
+              <div className="list-usage-stat">
+                <strong>{usage?.total ?? 0}</strong>
+                <span>调用次数</span>
+              </div>
+              <div className="list-usage-stat">
+                <strong>{usage?.ok_count ?? 0}</strong>
+                <span>成功</span>
+              </div>
+              <div className="list-usage-stat">
+                <strong>{usage?.failed_count ?? 0}</strong>
+                <span>失败</span>
+              </div>
+            </div>
+            <p className="list-usage-note">
+              {usageGrain === "week"
+                ? "近 8 周合计。从接入统计之后开始计数。"
+                : usageGrain === "day"
+                  ? "近 14 天合计。从接入统计之后开始计数。"
+                  : "全部累计。从接入统计之后开始计数，之前的调用没有补记。"}
+            </p>
+          </div>
+          <div className="list-results">
+            <div className="list-results-head">
+              <div className="list-view-toggle" role="tablist" aria-label="用量明细">
+                {usageGrain !== "total" ? (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={usageView === "detail"}
+                    className={usageView === "detail" ? "is-active" : undefined}
+                    onClick={() => setUsageView("detail")}
+                  >
+                    {usageGrain === "week" ? "每周" : "每日"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={usageView === "feature"}
+                  className={usageView === "feature" ? "is-active" : undefined}
+                  onClick={() => setUsageView("feature")}
+                >
+                  按行为
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={usageView === "rank"}
+                  className={usageView === "rank" ? "is-active" : undefined}
+                  onClick={() => setUsageView("rank")}
+                >
+                  排名
+                </button>
+              </div>
+            </div>
+            {usageView === "detail" && usageGrain !== "total" ? (
+              <Table
+                rowKey="key"
+                loading={usageLoading}
+                pagination={false}
+                dataSource={usage?.buckets ?? []}
+                locale={{ emptyText: usageGrain === "week" ? "近 8 周还没有调用" : "近 14 天还没有调用" }}
+                columns={[
+                  { title: usageGrain === "week" ? "周" : "日期", dataIndex: "label" },
+                  { title: "调用次数", dataIndex: "calls", width: 120 },
+                  { title: "成功", dataIndex: "ok_count", width: 100 },
+                  { title: "失败", dataIndex: "failed_count", width: 100 },
+                ]}
+              />
+            ) : null}
+            {usageView === "feature" ? (
+              <Table
+                rowKey="feature"
+                loading={usageLoading}
+                pagination={false}
+                dataSource={usage?.by_feature ?? []}
+                locale={{ emptyText: "还没有 AI 调用" }}
+                columns={[
+                  { title: "AI 行为", dataIndex: "label", width: 160 },
+                  { title: "调用次数", dataIndex: "calls", width: 120 },
+                  { title: "成功", dataIndex: "ok_count", width: 100 },
+                  { title: "失败", dataIndex: "failed_count", width: 100 },
+                  { title: "处理量", dataIndex: "units", width: 120 },
+                ]}
+              />
+            ) : null}
+            {usageView === "rank" ? (
+              <Table
+                rowKey={(row) => `${row.rank}-${row.actor_username || "unknown"}`}
+                loading={usageLoading}
+                pagination={false}
+                dataSource={usage?.ranking ?? []}
+                locale={{ emptyText: "还没有用户调用" }}
+                columns={[
+                  { title: "排名", dataIndex: "rank", width: 80 },
+                  {
+                    title: "用户",
+                    dataIndex: "actor_username",
+                    render: (value: string | null) => value || "未登录",
+                  },
+                  { title: "调用次数", dataIndex: "calls", width: 120 },
+                  { title: "成功", dataIndex: "ok_count", width: 100 },
+                ]}
+              />
+            ) : null}
+          </div>
+        </>
+      ) : (
       <div className="list-results">
         <div className="list-results-head">
           <div className="list-results-meta">
@@ -423,6 +643,7 @@ export default function ActivityLogsPage() {
           </>
         )}
       </div>
+      )}
 
       <Modal
         className="list-modal"

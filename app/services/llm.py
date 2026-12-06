@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import settings
+from app.services.ai_usage import tracks_ai
 
 SYSTEM_PROMPT = """你是一位资深英语教师，擅长句法分析与错题讲解。
 请根据题目信息完成两项分析，并严格返回 JSON（不要 markdown 代码块，不要额外文字）。
@@ -943,6 +944,7 @@ def build_user_prompt(
 {focus_hint}"""
 
 
+@tracks_ai("question_analysis")
 async def analyze_wrong_question(
     *,
     stem: str,
@@ -1179,6 +1181,7 @@ def _normalize_weakness_payload(parsed: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@tracks_ai("weakness")
 async def analyze_learning_weaknesses(
     *,
     items: list[dict[str, Any]],
@@ -1347,6 +1350,7 @@ def _normalize_knowledge_lesson(parsed: dict[str, Any], fallback_name: str) -> d
     }
 
 
+@tracks_ai("lesson", model_index=None)
 async def analyze_knowledge_point_lesson(
     *,
     knowledge_point: str,
@@ -1430,6 +1434,7 @@ def _normalize_knowledge_quiz(parsed: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@tracks_ai("quiz_generate", model_index=None)
 async def generate_knowledge_point_quiz(
     *,
     knowledge_point: str,
@@ -1516,6 +1521,7 @@ _FALLBACK_ENCOURAGE_LOSS = (
 )
 
 
+@tracks_ai("quiz_grade", model_index=None)
 async def grade_knowledge_point_quiz(
     *,
     knowledge_point: str,
@@ -1655,6 +1661,23 @@ def _build_extract_user_text(
 {tag_lines}
 
 请为每题按 1–5 难度口径填写 difficulty，然后返回 raw_text + items JSON。"""
+
+
+def _leading_question_label(stem: str) -> str | None:
+    """题干开头的卷面题号，如 61. / 第12题。任务型阅读不取。"""
+    text = (stem or "").strip()
+    if not text:
+        return None
+    matched = re.match(r"^第\s*(\d{1,3})\s*(?:题|小题)?", text)
+    if matched:
+        return matched.group(1)
+    matched = re.match(r"^[（(]\s*(\d{1,3})\s*[)）]", text)
+    if matched:
+        return matched.group(1)
+    matched = re.match(r"^(\d{1,3})\s*[.．、:：)）]", text)
+    if matched:
+        return matched.group(1)
+    return None
 
 
 def _strip_leading_question_number(stem: str) -> str:
@@ -1861,7 +1884,10 @@ def _resolve_ids_from_names(
     except (TypeError, ValueError):
         difficulty_i = None
 
-    stem, options = _separate_stem_and_options(_strip_leading_question_number(str(item.get("stem") or "")), options)
+    raw_stem = str(item.get("stem") or "")
+    stripped_stem = _strip_leading_question_number(raw_stem)
+    paper_no = _leading_question_label(raw_stem) if stripped_stem != raw_stem.strip() else None
+    stem, options = _separate_stem_and_options(stripped_stem, options)
 
     return {
         "stem": stem,
@@ -1877,6 +1903,7 @@ def _resolve_ids_from_names(
         "note": (str(item["note"]).strip() if item.get("note") else None) or None,
         "confidence": confidence_f,
         "warnings": warnings,
+        "paper_no": paper_no,
     }
 
 
@@ -2029,6 +2056,7 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
     return merged
 
 
+@tracks_ai("vision_extract", units_arg="images")
 async def extract_questions_from_images(
     *,
     images: list[tuple[str, bytes]],
@@ -2200,6 +2228,7 @@ def _match_tag_id(name: str, tag_by_name: dict[str, int]) -> int | None:
     return None
 
 
+@tracks_ai("tag_suggest")
 async def suggest_knowledge_tags(
     *,
     stem: str,
@@ -2425,6 +2454,7 @@ def _normalize_generated_practice_item(
     return normalized
 
 
+@tracks_ai("practice_generate", units_arg="count", model_index=1)
 async def generate_practice_questions(
     *,
     question_type_id: int,

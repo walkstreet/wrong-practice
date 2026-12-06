@@ -8,3 +8,4 @@ python-multipart
 PyJWT
 httpx
 pillow
+agentscope==2.0.12

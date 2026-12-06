@@ -8,6 +8,7 @@ from app import crud
 from app.database import SessionLocal
 from app.permissions import Permission, has_permission
 from app.security import decode_access_token
+from app.services.ai_usage import bind_ai_actor
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -43,6 +44,7 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录已失效，请重新登录")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号已停用，无法登录")
+    bind_ai_actor(user)
     return user
 
 

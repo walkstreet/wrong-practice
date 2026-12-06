@@ -33,6 +33,7 @@ import type {
   WrongQuestionListResponse,
   QuestionPublicBatchResult,
   ActivityLogListResponse,
+  AiUsageSummary,
   QuestionClaimListResponse,
   QuestionClaimRequest,
 } from "./types";
@@ -329,6 +330,40 @@ export async function aiExtractWrongQuestions(files: File[]) {
   return data;
 }
 
+export type EntryChatItem = AiExtractDraftItem & {
+  paper_no?: string | null;
+};
+
+export type EntryChatOut = {
+  session_id: string;
+  reply: string;
+  phase: "chat" | "review" | string;
+  image_urls: string[];
+  items: EntryChatItem[];
+  imported_count: number;
+  imported_ids: number[];
+};
+
+export async function sendEntryChat(params: { sessionId?: string | null; text: string; files: File[] }) {
+  const form = new FormData();
+  form.append("text", params.text);
+  if (params.sessionId) form.append("session_id", params.sessionId);
+  params.files.forEach((file) => form.append("files", file));
+  const { data } = await client.post<EntryChatOut>("/api/v1/wrong-questions/entry-chat", form, {
+    timeout: 300000,
+  });
+  return data;
+}
+
+export async function confirmEntryChat(sessionId: string, items: EntryChatItem[]) {
+  const { data } = await client.post<EntryChatOut>(
+    `/api/v1/wrong-questions/entry-chat/${sessionId}/confirm`,
+    { items },
+    { timeout: 120000 },
+  );
+  return data;
+}
+
 export async function confirmAiExtract(draftId: string, items: AiExtractDraftItem[]) {
   const { data } = await client.post<AiExtractConfirmOut>(
     `/api/v1/wrong-questions/ai-extract/${draftId}/confirm`,
@@ -396,6 +431,11 @@ export async function rejectQuestionClaim(id: number, reviewNote?: string) {
 
 export async function revokeQuestionClaim(id: number) {
   const { data } = await client.post<QuestionClaimRequest>(`/api/v1/admin/question-claims/${id}/revoke`);
+  return data;
+}
+
+export async function getAiUsageSummary(params: { grain: "total" | "week" | "day"; actor_username?: string }) {
+  const { data } = await client.get<AiUsageSummary>("/api/v1/admin/ai-usage", { params });
   return data;
 }
 

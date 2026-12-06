@@ -2,14 +2,15 @@ from datetime import datetime
 from pathlib import Path
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app import crud, models, schemas
 from app.deps import get_db, require
 from app.permissions import Permission, can_access_wrong_question, can_edit_wrong_question, is_org_admin, is_superadmin
-from app.services import ai_import_drafts, llm as llm_service
+from app.services import ai_import_drafts, entry_agent, llm as llm_service
 from app.services.question_analysis import persist_question_ai_analysis, schedule_question_analysis
+from app.services.question_import import ImportRejected, drafts_to_creates
 
 router = APIRouter(prefix="/api/v1", tags=["wrong-questions"])
 
@@ -275,47 +276,18 @@ def confirm_ai_extract_draft(
     image_urls = draft.image_urls if draft else []
     model_name = draft.model if draft else None
 
-    selected = [item for item in payload.items if item.selected]
-    if not selected:
-        raise HTTPException(status_code=422, detail="请至少勾选一道题再确认导入")
-
-    create_payloads: list[schemas.WrongQuestionCreate] = []
-    for idx, item in enumerate(selected, start=1):
-        if not item.stem.strip():
-            raise HTTPException(status_code=422, detail=f"第 {idx} 题题干不能为空")
-        if item.question_type_id is None:
-            raise HTTPException(status_code=422, detail=f"第 {idx} 题请选择题型")
-        if not item.knowledge_tag_ids:
-            raise HTTPException(status_code=422, detail=f"第 {idx} 题请至少选择一个知识点")
-        if not item.correct_answer:
-            raise HTTPException(status_code=422, detail=f"第 {idx} 题请填写正确答案")
-
-        try:
-            create_payloads.append(
-                schemas.WrongQuestionCreate(
-                    stem=item.stem.strip(),
-                    options=item.options,
-                    correct_answer=item.correct_answer,
-                    wrong_answer=[],
-                    question_type_id=item.question_type_id,
-                    knowledge_tag_ids=item.knowledge_tag_ids,
-                    difficulty=item.difficulty,
-                    source=item.source,
-                    note=item.note,
-                    ocr_raw_text=raw_text,
-                    ocr_payload={
-                        "draft_id": draft_id,
-                        "local_id": item.local_id,
-                        "confidence": item.confidence,
-                        "warnings": item.warnings,
-                        "model": model_name,
-                        "image_urls": image_urls,
-                    },
-                    ingest_source=models.IngestSource.ocr,
-                )
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"第 {idx} 题校验失败: {exc}") from exc
+    try:
+        create_payloads = drafts_to_creates(
+            payload.items,
+            trace_id=draft_id,
+            raw_text=raw_text,
+            image_urls=image_urls,
+            model_name=model_name,
+            via="ocr",
+            ingest_source=models.IngestSource.ocr,
+        )
+    except ImportRejected as exc:
+        raise HTTPException(status_code=422, detail=exc.detail) from exc
 
     created = crud.create_wrong_questions_batch(db, create_payloads, created_by=actor.id)
     crud.write_activity_log(
@@ -335,6 +307,82 @@ def confirm_ai_extract_draft(
         imported_count=len(created),
         ids=[q.id for q in created],
     )
+
+
+def _entry_chat_out(result: entry_agent.EntryTurn) -> schemas.EntryChatOut:
+    return schemas.EntryChatOut(
+        session_id=result.session_id,
+        reply=result.reply,
+        phase=result.phase,
+        image_urls=result.image_urls,
+        items=[schemas.EntryChatItem.model_validate(item) for item in result.items],
+        imported_count=result.imported_count,
+        imported_ids=result.imported_ids,
+    )
+
+
+async def _read_chat_images(files: list[UploadFile]) -> list[tuple[str, bytes]]:
+    if len(files) > MAX_IMAGES:
+        raise HTTPException(status_code=422, detail=f"最多上传 {MAX_IMAGES} 张图片")
+    images: list[tuple[str, bytes]] = []
+    for upload in files:
+        content_type = (upload.content_type or "").split(";")[0].strip().lower()
+        if content_type not in ALLOWED_IMAGE_TYPES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"不支持的图片类型: {upload.content_type or 'unknown'}，仅支持 JPEG/PNG/WebP/GIF",
+            )
+        raw = await upload.read()
+        if not raw:
+            raise HTTPException(status_code=422, detail=f"图片为空: {upload.filename or 'unnamed'}")
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=422, detail="单张图片不能超过 10MB")
+        images.append((content_type, raw))
+    return images
+
+
+@router.post("/wrong-questions/entry-chat", response_model=schemas.EntryChatOut)
+async def entry_chat_turn(
+    text: str = Form(""),
+    session_id: str | None = Form(None),
+    files: list[UploadFile] | None = File(default=None),
+    db: Session = Depends(get_db),
+    actor=require(Permission.QUESTION_CREATE),
+) -> schemas.EntryChatOut:
+    images = await _read_chat_images(files or [])
+    try:
+        result = await entry_agent.handle_user_turn(
+            session_id=(session_id or "").strip() or None,
+            user_id=actor.id,
+            text=text or "",
+            images=images,
+            db=db,
+        )
+    except entry_agent.EntryChatError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    return _entry_chat_out(result)
+
+
+@router.post("/wrong-questions/entry-chat/{session_id}/confirm", response_model=schemas.EntryChatOut)
+async def confirm_entry_chat(
+    session_id: str,
+    payload: schemas.AiExtractConfirmIn,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    actor=require(Permission.QUESTION_CREATE),
+) -> schemas.EntryChatOut:
+    try:
+        result = await entry_agent.confirm_pending(
+            session_id=session_id,
+            user_id=actor.id,
+            items=payload.items,
+            db=db,
+            actor=actor,
+            background_tasks=background_tasks,
+        )
+    except entry_agent.EntryChatError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    return _entry_chat_out(result)
 
 
 @router.get("/wrong-questions/recycle-bin", response_model=schemas.WrongQuestionListOut)
