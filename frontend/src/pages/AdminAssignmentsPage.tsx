@@ -72,6 +72,7 @@ import { assignmentStatusLabel, userAssignmentStatusLabel } from "../utils/label
 import { answersHaveContent, buildAnswerLayout, compactAnswers, hidesOptionsField, previewAnswerSummary } from "../utils/answerSlots";
 import { linesToOptions, listToLines } from "../utils/optionLines";
 import { buildQuestionTypeSelectOptions, isTaskReadingType } from "../utils/questionTypes";
+import { zhongkaoProfile } from "../utils/zhongkaoTypes";
 import { userLabel, userOptionLabel } from "../utils/userLabel";
 
 const FILTER_THEME = {
@@ -986,6 +987,7 @@ export default function AdminAssignmentsPage({
                   const expanded = expandedIds.has(item.local_id);
                   const typeName =
                     (item.question_type_id && typeMap.get(item.question_type_id)) || item.question_type_name || "未分题型";
+                  const zhongkao = zhongkaoProfile(typeName);
                   const taskReading = isTaskReadingType(typeName);
                   const hideOptions = hidesOptionsField(typeName);
                   const answerLayout = buildAnswerLayout({
@@ -1025,7 +1027,8 @@ export default function AdminAssignmentsPage({
                         <Form layout="vertical" size="small" className="entry-qcard-form">
                           <Form.Item label="题干" required>
                             <Input.TextArea
-                              rows={taskReading ? 10 : 4}
+                              rows={zhongkao?.stemRows ?? (taskReading ? 10 : 4)}
+                              placeholder={zhongkao?.stemPlaceholder}
                               value={item.stem}
                               onChange={(e) => updateAiItem(item.local_id, { stem: e.target.value })}
                             />
@@ -1039,7 +1042,12 @@ export default function AdminAssignmentsPage({
                                   optionFilterProp="label"
                                   value={item.question_type_id ?? undefined}
                                   options={questionTypeOptions}
-                                  onChange={(value) => updateAiItem(item.local_id, { question_type_id: value })}
+                                  onChange={(value) =>
+                                    updateAiItem(item.local_id, {
+                                      question_type_id: value,
+                                      ...(zhongkaoProfile(typeMap.get(value)) ? { options: [] } : {}),
+                                    })
+                                  }
                                 />
                               </Form.Item>
                             </Col>
@@ -1077,7 +1085,7 @@ export default function AdminAssignmentsPage({
                           </Row>
                           <Form.Item
                             label="选项"
-                            extra={hideOptions ? "本题无选项，请留空" : "每行一组；多组可用 | 分隔"}
+                            extra={zhongkao ? zhongkao.optionsExtra : hideOptions ? "本题无选项，请留空" : "每行一组；多组可用 | 分隔"}
                             hidden={hideOptions}
                           >
                             <Input.TextArea

@@ -8,6 +8,7 @@ import { buildKnowledgeTagSelectOptions } from "../utils/knowledgeTags";
 import { linesToOptions } from "../utils/optionLines";
 import { buildQuestionTypeSelectOptions, isTaskReadingType } from "../utils/questionTypes";
 import { buildAnswerLayout, hidesOptionsField } from "../utils/answerSlots";
+import { zhongkaoProfile } from "../utils/zhongkaoTypes";
 
 export default function WrongQuestionFormFields({
   questionTypes,
@@ -25,6 +26,7 @@ export default function WrongQuestionFormFields({
   const stem = Form.useWatch("stem") as string | undefined;
   const optionsLines = Form.useWatch("options_lines") as string | undefined;
   const questionTypeName = questionTypes.find((item) => item.id === questionTypeId)?.name;
+  const zhongkao = zhongkaoProfile(questionTypeName);
   const taskReading = isTaskReadingType(questionTypeName);
   const hideOptions = hidesOptionsField(questionTypeName);
   const options = linesToOptions(optionsLines);
@@ -33,19 +35,23 @@ export default function WrongQuestionFormFields({
   return (
     <>
       <p className="entry-hint">
-        {taskReading
-          ? "任务型阅读保存为一题：题干含短文 + Task 1 全部问题 + Task 2 续写要求。答案按问分格填写，最后一格写续写范文或要点。"
-          : hideOptions
-            ? "本题无选项。答案按空或按句分格填写，同一空多种说法用 | 分隔。"
-            : "选项每行一组，组内用 | 分隔。答案按小题分格填写。"}
+        {zhongkao
+          ? zhongkao.entryHint
+          : taskReading
+            ? "任务型阅读保存为一题：题干含短文 + Task 1 全部问题 + Task 2 续写要求。答案按问分格填写，最后一格写续写范文或要点。"
+            : hideOptions
+              ? "本题无选项。答案按空或按句分格填写，同一空多种说法用 | 分隔。"
+              : "选项每行一组，组内用 | 分隔。答案按小题分格填写。"}
       </p>
       <Form.Item name="stem" label="题干" rules={[{ required: true, message: "请填写题干" }]}>
         <Input.TextArea
-          rows={taskReading ? 10 : 6}
+          rows={zhongkao?.stemRows ?? (taskReading ? 10 : 6)}
           placeholder={
-            taskReading
-              ? "短文全文\n\nTask 1: Answer the questions.\n1. ...\n2. ...\n\nTask 2:\n6. Write a short continuation (30-50 words)..."
-              : "题干全文"
+            zhongkao
+              ? zhongkao.stemPlaceholder
+              : taskReading
+                ? "短文全文\n\nTask 1: Answer the questions.\n1. ...\n2. ...\n\nTask 2:\n6. Write a short continuation (30-50 words)..."
+                : "题干全文"
           }
         />
       </Form.Item>
@@ -97,7 +103,7 @@ export default function WrongQuestionFormFields({
       <Form.Item
         name="options_lines"
         label="选项"
-        extra={hideOptions ? "本题无选项，请留空" : "每行一组；多组用 | 分隔，可选"}
+        extra={zhongkao ? zhongkao.optionsExtra : hideOptions ? "本题无选项，请留空" : "每行一组；多组用 | 分隔，可选"}
         hidden={hideOptions}
       >
         <Input.TextArea

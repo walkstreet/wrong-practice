@@ -1,6 +1,6 @@
-import { PaperClipOutlined } from "@ant-design/icons";
+import { CloseOutlined, PaperClipOutlined } from "@ant-design/icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Input, Select, message } from "antd";
+import { Button, Image, Input, Select, message } from "antd";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
 import {
@@ -15,8 +15,23 @@ import { answersHaveContent, compactAnswers } from "../utils/answerSlots";
 import { buildKnowledgeTagSelectOptions } from "../utils/knowledgeTags";
 import { listToLines } from "../utils/optionLines";
 import { buildQuestionTypeSelectOptions } from "../utils/questionTypes";
+import { zhongkaoProfile } from "../utils/zhongkaoTypes";
 
 const MAX_IMAGES = 5;
+
+function optionLine(value: string, candidates: string[]): string {
+  const raw = value.trim();
+  const upper = raw.toUpperCase();
+  for (const item of candidates) {
+    const text = item.trim();
+    const matched = text.match(/^([A-Za-z0-9]{1,3})[\.\):、\s]+(.+)$/);
+    if (!matched) continue;
+    const token = matched[1].toUpperCase();
+    const content = matched[2].trim();
+    if (upper === token || raw === text || raw === content) return text;
+  }
+  return raw;
+}
 
 type ChatMessage = {
   id: string;
@@ -68,6 +83,8 @@ export default function EntryChatPanel({
   const [sending, setSending] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const filesRef = useRef(files);
@@ -92,6 +109,12 @@ export default function EntryChatPanel({
     if (!node) return;
     node.scrollTop = node.scrollHeight;
   }, [messages, sending, items.length]);
+
+  const itemKey = items.map((item) => item.local_id).join("\n");
+  useEffect(() => {
+    setPreviewOpen(Boolean(itemKey));
+    setDetailOpen(false);
+  }, [itemKey]);
 
   const addFiles = useCallback((incoming: File[]) => {
     const images = incoming.filter((file) => file.type.startsWith("image/"));
@@ -131,6 +154,8 @@ export default function EntryChatPanel({
     setItems((prev) => prev.map((item) => (item.local_id === localId ? { ...item, ...patch } : item)));
   }
 
+  const canReset = Boolean(sessionId || messages.length || items.length || files.length || text.trim());
+
   function resetChat() {
     setSessionId(null);
     setMessages([]);
@@ -138,6 +163,8 @@ export default function EntryChatPanel({
     setImageUrls([]);
     setFiles([]);
     setText("");
+    setPreviewOpen(false);
+    setDetailOpen(false);
   }
 
   async function onSend() {
@@ -228,14 +255,45 @@ export default function EntryChatPanel({
   }
 
   function questionTitle(item: EntryChatItem, index: number) {
-    return item.paper_no ? `第 ${item.paper_no} 题` : `第 ${index + 1} 题`;
+    return item.paper_no ? `第${item.paper_no}题` : `第${index + 1}题`;
   }
 
   function focusQuestion(localId: string) {
-    document.querySelector(`[data-entry-q="${CSS.escape(localId)}"]`)?.scrollIntoView({ block: "nearest" });
+    const selector = detailOpen
+      ? `[data-entry-q="${CSS.escape(localId)}"]`
+      : `[data-entry-preview="${CSS.escape(localId)}"]`;
+    const wait = !detailOpen && !previewOpen ? 240 : 0;
+    if (!detailOpen) setPreviewOpen(true);
+    window.setTimeout(() => {
+      document.querySelector(selector)?.scrollIntoView({ block: "nearest" });
+    }, wait);
   }
 
+  function answerPreview(item: EntryChatItem) {
+  const answers = item.correct_answer || [];
+  if (!answers.length || !answersHaveContent(answers)) return "未填";
+  const flatOptions = item.options?.every((option) => typeof option === "string") ? (item.options as string[]) : [];
+  const lines = answers.map((answer, index) => {
+    const group = Array.isArray(item.options?.[index]) ? (item.options[index] as string[]) : flatOptions;
+    const text = typeof answer === "string" ? answer : (answer || []).filter(Boolean).join(" / ");
+    const shown = group.length ? optionLine(text, group) : text || "未填";
+    return answers.length > 1 ? `${index + 1}. ${shown}` : shown;
+  });
+  return lines.join("\n");
+}
+
+  const showPreview = Boolean(items.length && previewOpen);
+
   return (
+    <>
+    {canReset ? (
+      <div className="entry-chat-bar">
+        <button type="button" className="entry-chat-new" disabled={sending || confirming} onClick={resetChat}>
+          新对话
+        </button>
+      </div>
+    ) : null}
+    <div className={`entry-stage${showPreview ? " is-preview" : ""}`}>
     <div
       className={`entry-chat${dragOver ? " is-over" : ""}`}
       onDragOver={(event) => {
@@ -252,18 +310,20 @@ export default function EntryChatPanel({
       <div className="entry-chat-log" ref={logRef}>
         {messages.length === 0 ? (
           <div className="entry-empty">
-            上传题目截图。识别出的题目会列在确认栏，勾选要录入的题，核对答案后再入库。
+            上传题目截图。题干和答案会在旁边展开，详细内容收在对话框里，展开后可以改。
           </div>
         ) : (
           messages.map((item) => (
             <div key={item.id} className={`entry-chat-bubble is-${item.role}`}>
               {item.text}
               {item.images?.length ? (
-                <div className="entry-chat-bubble-images">
-                  {item.images.map((url) => (
-                    <img key={url} src={url} alt="" />
-                  ))}
-                </div>
+                <Image.PreviewGroup>
+                  <div className="entry-chat-bubble-images">
+                    {item.images.map((url) => (
+                      <Image key={url} src={url} alt="已发送的图片" preview={{ cover: <span className="entry-image-cover">看大图</span> }} />
+                    ))}
+                  </div>
+                </Image.PreviewGroup>
               ) : null}
             </div>
           ))
@@ -272,71 +332,81 @@ export default function EntryChatPanel({
       </div>
 
       {items.length ? (
-        <div className="entry-chat-review">
-          <p className="entry-hint">核对正确答案，不对就直接改。要录入哪几题，在下面的确认栏里勾选。</p>
-          <div className="entry-review-list">
-            {items.map((item, index) => {
-              const typeName = (item.question_type_id && typeMap.get(item.question_type_id)) || item.question_type_name || "";
-              const title = questionTitle(item, index);
-              const picked = item.selected !== false;
-              return (
-                <article
-                  key={item.local_id}
-                  data-entry-q={item.local_id}
-                  className={`entry-qcard${needsAttention(item) ? " is-warn" : ""}${picked ? "" : " is-off"}`}
-                >
-                  <div className="entry-qcard-head">
-                    <span className="entry-qcard-title">{title}</span>
-                  </div>
-                  {item.warnings?.length ? <div className="entry-qcard-warn">{item.warnings.join("；")}</div> : null}
-                  <div className="entry-qcard-form">
-                    <Input.TextArea
-                      rows={4}
-                      value={item.stem}
-                      onChange={(event) => updateItem(item.local_id, { stem: event.target.value })}
-                    />
-                    {item.options?.length ? <pre className="entry-chat-options">{listToLines(item.options)}</pre> : null}
-                    <AnswerSlotsInput
-                      typeName={typeName}
-                      stem={item.stem}
-                      options={item.options}
-                      value={item.correct_answer}
-                      onChange={(value) => updateItem(item.local_id, { correct_answer: value })}
-                    />
-                    <div className="entry-chat-fields">
-                      <Select
-                        placeholder="题型"
-                        showSearch
-                        optionFilterProp="label"
-                        options={typeOptions}
-                        value={item.question_type_id ?? undefined}
-                        onChange={(value: number) =>
-                          updateItem(item.local_id, {
-                            question_type_id: value,
-                            question_type_name: typeMap.get(value) || item.question_type_name,
-                          })
-                        }
-                      />
-                      <Select
-                        mode="multiple"
-                        placeholder="知识点"
-                        showSearch
-                        optionFilterProp="label"
-                        options={tagOptions}
-                        value={item.knowledge_tag_ids}
-                        onChange={(value: number[]) => updateItem(item.local_id, { knowledge_tag_ids: value })}
-                      />
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-          {media.length ? (
-            <div className="entry-chat-sources">
-              {media.map((url) => (
-                <img key={url} src={url} alt="" />
-              ))}
+        <div className="entry-chat-detail">
+          <button
+            type="button"
+            className="entry-chat-detail-toggle"
+            aria-expanded={detailOpen}
+            onClick={() => setDetailOpen((open) => !open)}
+          >
+            {detailOpen ? "收起详细编辑" : "详细编辑"}
+          </button>
+          {detailOpen ? (
+            <div className="entry-chat-review">
+              <p className="entry-hint">这里改题干、答案、题型和知识点。要录入哪几题，在下面的确认栏里勾选。</p>
+              <div className="entry-review-list">
+                {items.map((item, index) => {
+                  const typeName = (item.question_type_id && typeMap.get(item.question_type_id)) || item.question_type_name || "";
+                  const title = questionTitle(item, index);
+                  const picked = item.selected !== false;
+                  return (
+                    <article
+                      key={item.local_id}
+                      data-entry-q={item.local_id}
+                      className={`entry-qcard${needsAttention(item) ? " is-warn" : ""}${picked ? "" : " is-off"}`}
+                    >
+                      <div className="entry-qcard-head">
+                        <span className="entry-qcard-title">{title}</span>
+                      </div>
+                      {item.warnings?.length ? <div className="entry-qcard-warn">{item.warnings.join("；")}</div> : null}
+                      <div className="entry-qcard-form">
+                        <Input.TextArea
+                          rows={zhongkaoProfile(typeName)?.stemRows ?? 4}
+                          placeholder={zhongkaoProfile(typeName)?.stemPlaceholder}
+                          value={item.stem}
+                          onChange={(event) => updateItem(item.local_id, { stem: event.target.value })}
+                        />
+                        {zhongkaoProfile(typeName) || !item.options?.length ? null : (
+                          <pre className="entry-chat-options">{listToLines(item.options)}</pre>
+                        )}
+                        <AnswerSlotsInput
+                          typeName={typeName}
+                          stem={item.stem}
+                          options={item.options}
+                          value={item.correct_answer}
+                          onChange={(value) => updateItem(item.local_id, { correct_answer: value })}
+                        />
+                        <div className="entry-chat-fields">
+                          <Select
+                            placeholder="题型"
+                            showSearch
+                            optionFilterProp="label"
+                            options={typeOptions}
+                            value={item.question_type_id ?? undefined}
+                            onChange={(value: number) => {
+                              const nextName = typeMap.get(value) || item.question_type_name;
+                              updateItem(item.local_id, {
+                                question_type_id: value,
+                                question_type_name: nextName,
+                                ...(zhongkaoProfile(nextName) ? { options: [] } : {}),
+                              });
+                            }}
+                          />
+                          <Select
+                            mode="multiple"
+                            placeholder="知识点"
+                            showSearch
+                            optionFilterProp="label"
+                            options={tagOptions}
+                            value={item.knowledge_tag_ids}
+                            onChange={(value: number[]) => updateItem(item.local_id, { knowledge_tag_ids: value })}
+                          />
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           ) : null}
         </div>
@@ -376,7 +446,14 @@ export default function EntryChatPanel({
           </div>
           <div className="entry-chat-confirm-row">
             <div className="entry-chat-confirm-meta">
-              已选 <strong>{selectedCount}</strong> / {items.length} 题。核对答案后再录入。
+              已选 <strong>{selectedCount}</strong> / {items.length} 题。
+              {previewOpen ? (
+                "在旁边核对题干和答案后再录入。"
+              ) : (
+                <button type="button" className="list-action" onClick={() => setPreviewOpen(true)}>
+                  展开题目
+                </button>
+              )}
             </div>
             <Button
               type="primary"
@@ -393,21 +470,27 @@ export default function EntryChatPanel({
 
       <div className="entry-chat-compose">
         {previews.length ? (
-          <div className="entry-thumbs">
-            {previews.map((item) => (
-              <div key={item.id} className="entry-thumb">
-                <img src={item.url} alt="" />
-                <button
-                  type="button"
-                  className="entry-thumb-remove"
-                  aria-label="移除图片"
-                  onClick={() => setFiles((prev) => prev.filter((file) => file.id !== item.id))}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
+          <Image.PreviewGroup>
+            <div className="entry-thumbs">
+              {previews.map((item) => (
+                <div key={item.id} className="entry-thumb">
+                  <Image src={item.url} alt="已选图片" preview={{ cover: <span className="entry-image-cover">看大图</span> }} />
+                  <button
+                    type="button"
+                    className="entry-thumb-remove"
+                    aria-label="移除图片"
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setFiles((prev) => prev.filter((file) => file.id !== item.id));
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          </Image.PreviewGroup>
         ) : null}
         <div className="entry-chat-compose-row">
           <button
@@ -423,7 +506,7 @@ export default function EntryChatPanel({
           <Input.TextArea
             value={text}
             autoSize={{ minRows: 1, maxRows: 4 }}
-            placeholder={items.length ? "例如：第 2 题答案改成 C" : "补充说明，或直接上传截图"}
+            placeholder={items.length ? "例如：第 2 题答案改成 C" : "例如：只要第 23、30 题，或说明答案写在哪里"}
             disabled={sending || confirming}
             onChange={(event) => setText(event.target.value)}
             onPressEnter={(event) => {
@@ -438,11 +521,6 @@ export default function EntryChatPanel({
         </div>
         <div className="entry-chat-compose-meta">
           <span>Enter 发送，Shift + Enter 换行。最多 {MAX_IMAGES} 张。</span>
-          {sessionId ? (
-            <button type="button" className="list-action" onClick={resetChat}>
-              重新开始
-            </button>
-          ) : null}
         </div>
         <input
           ref={fileInputRef}
@@ -457,5 +535,52 @@ export default function EntryChatPanel({
         />
       </div>
     </div>
+    {items.length ? (
+      <aside className="entry-preview" aria-hidden={!showPreview} inert={!showPreview}>
+        <div className="entry-preview-sheet">
+          <div className="entry-preview-head">
+            <span>题目预览</span>
+            <button type="button" className="entry-preview-close" aria-label="关闭题目预览" onClick={() => setPreviewOpen(false)}>
+              <CloseOutlined />
+            </button>
+          </div>
+          <div className="entry-preview-body">
+            <p className="entry-hint">题干和答案放在一起看。要改内容，在对话框里打开详细编辑。</p>
+            <div className="entry-review-list">
+              {items.map((item, index) => {
+                const title = questionTitle(item, index);
+                const picked = item.selected !== false;
+                return (
+                  <article
+                    key={item.local_id}
+                    data-entry-preview={item.local_id}
+                    className={`entry-preview-card${needsAttention(item) ? " is-warn" : ""}${picked ? "" : " is-off"}`}
+                  >
+                    <div className="entry-qcard-title">{title}</div>
+                    {item.warnings?.length ? <div className="entry-qcard-warn">{item.warnings.join("；")}</div> : null}
+                    <div className="entry-preview-stem">{item.stem || "（无题干）"}</div>
+                    {item.options?.length ? <pre className="entry-chat-options">{listToLines(item.options)}</pre> : null}
+                    <div className="entry-preview-answer">
+                      答案 <strong>{answerPreview(item)}</strong>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            {media.length ? (
+              <Image.PreviewGroup>
+                <div className="entry-chat-sources">
+                  {media.map((url) => (
+                    <Image key={url} src={url} alt="题目原图" preview={{ cover: <span className="entry-image-cover">看大图</span> }} />
+                  ))}
+                </div>
+              </Image.PreviewGroup>
+            ) : null}
+          </div>
+        </div>
+      </aside>
+    ) : null}
+    </div>
+    </>
   );
 }

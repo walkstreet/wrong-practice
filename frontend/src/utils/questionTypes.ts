@@ -1,8 +1,9 @@
 import type { DefaultOptionType } from "antd/es/select";
 import type { QuestionType } from "../types";
+import { zhongkaoProfile } from "./zhongkaoTypes";
 
 /** 题型大类展示顺序 */
-const CATEGORY_ORDER = ["听力", "选择类", "语篇阅读", "语言运用", "表达与改写", "其他"];
+const CATEGORY_ORDER = ["听力", "选择类", "语篇阅读", "语言运用", "表达与改写", "新中考", "其他"];
 
 const SENTENCE_ANALYSIS_TYPE_RE = /语法|改错|句型|完成句子|翻译|单项选择/;
 const SKIP_SENTENCE_ANALYSIS_TYPE_RE = /完形|阅读|七选五|任务型|听力|书面表达|单词拼写|cloze|reading/i;
@@ -15,6 +16,7 @@ export function isTaskReadingType(typeName?: string | null): boolean {
 export function showsSentenceAnalysis(typeName?: string | null): boolean {
   const name = (typeName || "").trim();
   if (!name) return true;
+  if (zhongkaoProfile(name)) return false;
   if (SENTENCE_ANALYSIS_TYPE_RE.test(name)) return true;
   if (SKIP_SENTENCE_ANALYSIS_TYPE_RE.test(name)) return false;
   return true;

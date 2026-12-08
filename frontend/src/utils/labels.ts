@@ -24,11 +24,6 @@ export const INGEST_SOURCE_LABELS: Record<IngestSource, string> = {
   chat: "对话录入",
 };
 
-export const ENTRY_MODE_LABELS = {
-  chat: "对话录入",
-  manual: "手动录入",
-} as const;
-
 export const ASSIGNMENT_STATUS_LABELS: Record<"draft" | "published" | "closed", string> = {
   draft: "草稿",
   published: "已发布",

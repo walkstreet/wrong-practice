@@ -1,6 +1,7 @@
 import type { AnswerItem, OptionItem } from "../types";
 import { isTaskReadingType } from "./questionTypes";
 import { inferTaskSlotKinds, looksLikeTaskReading } from "./taskReading";
+import { zhongkaoAnswerSlots, zhongkaoProfile, zhongkaoSlotCount } from "./zhongkaoTypes";
 
 export type AnswerSlotKind = "choice" | "blank" | "short" | "writing";
 
@@ -28,6 +29,7 @@ function isGroupedOptions(options?: OptionItem[] | null): options is string[][] 
 }
 
 export function hidesOptionsField(typeName?: string | null): boolean {
+  if (zhongkaoProfile(typeName)) return true;
   return /任务型|语法填空|短文改错|单词拼写|句型转换|完成句子|翻译|书面表达/.test(typeName || "");
 }
 
@@ -122,6 +124,18 @@ export function buildAnswerLayout(params: {
   const name = params.typeName || "";
   const answers = params.answers || [];
   const options = params.options || [];
+  const zhongkao = zhongkaoProfile(name);
+
+  if (zhongkao) {
+    const count = zhongkaoSlotCount(zhongkao, params.stem, answers);
+    return {
+      extra: zhongkao.answerExtra,
+      hideOptions: true,
+      allowAdd: zhongkao.allowAdd,
+      addLabel: zhongkao.addLabel,
+      slots: zhongkaoAnswerSlots(zhongkao, count),
+    };
+  }
 
   if (isTaskReadingType(name) || looksLikeTaskReading(params.stem)) {
     const kinds = inferTaskSlotKinds(params.stem || "", answers, name);

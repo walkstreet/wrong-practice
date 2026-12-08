@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -35,22 +36,23 @@ SESSION_TTL_SECONDS = 2 * 60 * 60
 MAX_IMAGES = 5
 MAX_SETTLE_ROUNDS = 3
 
-SYSTEM_PROMPT = """你是英语错题录入助手。用户会上传题目图片。你负责识别，并调用 import_wrong_questions 把题目按入库协议交出去。页面会把识别到的题目全部列出来，由用户在确认栏勾选要录入的题，并核对正确答案。核对通过后才会真正入库。
+SYSTEM_PROMPT = """你是英语错题录入助手。用户会上传题目图片，也可以附一句说明。过程按这句说明走：看哪些题、答案以哪一处为准、先处理哪几题。说明不是闲聊。
+
+不管过程怎么走，最后都要调用 import_wrong_questions，把题目交到确认栏。只在对话里讲完题目，就接不上导入，也无法入库。用户明确说先别录入、只看看时，不要调用导入。
 
 流程：
 1. 没有图片时，请用户上传，不要调用工具。
-2. 有图片但还没识别，或用户又上传了新图片时，先调用 recognize_questions。
-3. 识别完成后，把识别到的题目全部交给 import_wrong_questions。不要在对话里追问要哪几题，也不要只给摘要让用户挑选。
-4. 只有用户明确点名了范围（只要第 2 题、不要第 5 题、卷面 61 和 62）时才缩小范围。卷面题号对 paper_no；对不上就按全部导入，并在回复里说明对不上的题号。
-5. 调用 import_wrong_questions 时：
-   - source_index 用识别结果里的序号（从 1 开始）
+2. 有新图片，或还没识别时，先调用 recognize_questions。用户说明会一起交给识别。
+3. 识别完成后，按用户说明选出要录入的题，再调用 import_wrong_questions。没写说明就全部导入。filtered 为 true 时，目录已是筛过的题。missing_paper_nos 非空时，回复里说明哪些题号没找到。
+4. 调用 import_wrong_questions 时：
+   - source_index 用目录里的 source_index，不要把卷面题号填进去。用户说的「第23题」先对 paper_no，再填这条的 source_index
    - correct_answer 从识别结果原样拷贝，必须是数组；看不清就传 []
    - question_type_name 用识别结果里的题型名
    - knowledge_tag_names 可以留空
    - 不要重写题干，系统会按 source_index 取识别原文
-6. 调用导入后立刻停下来。请用户在确认栏勾选要录入的题，并核对正确答案。不要说题目已经录入。
-7. 如果工具结果说用户要修改，按他说的改答案或范围，再次导入。
-8. 如果工具结果说录入成功，只用一句话告诉用户题号，不要再次导入。
+5. 调用导入后立刻停下来。请用户在确认栏核对正确答案。不要说题目已经录入。
+6. 如果工具结果说用户要修改，按他说的改答案或范围，再次导入。
+7. 如果工具结果说录入成功，只用一句话告诉用户题号，不要再次导入。
 用中文，短一些。"""
 
 
@@ -96,11 +98,13 @@ class EntrySession:
     updated_at: float
     images: list[ChatImage] = field(default_factory=list)
     recognized: list[dict[str, Any]] = field(default_factory=list)
+    instruction: str = ""
     raw_text: str | None = None
     vision_model: str | None = None
     agent: Any = None
     pending: Any = None
     preview: list[dict[str, Any]] = field(default_factory=list)
+    must_import: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -133,6 +137,76 @@ def _session_for(session_id: str | None, user_id: int) -> EntrySession:
     )
     _sessions[session.session_id] = session
     return session
+
+
+_HOLD_IMPORT_RE = re.compile(r"先别|不要录入|别录入|先不录|只看看|先别导|不要导入|别导入|先不导")
+_SCOPE_EXCLUDE_RE = re.compile(r"不要|别录|别要|除了|去掉|排除|不含|跳过")
+_SCOPE_EDIT_RE = re.compile(r"改成|改为|换成|改一下|订正")
+_SCOPE_CUE_RE = re.compile(r"只要|只识别|只录|只看|仅要|仅识别")
+_QUESTION_WITH_MARK_RE = re.compile(
+    r"第\s*(\d{1,3}(?:\s*[、,，和与]\s*\d{1,3})*)\s*题|(?<!第)(?<!\d)(\d{1,3}(?:\s*[、,，和与]\s*\d{1,3})*)\s*题"
+)
+_QUESTION_LIST_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\s*[、,，和与]\s*\d{1,3})+)(?!\d)")
+
+
+def _dedupe_numbers(found: list[str]) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for number in found:
+        if number in seen:
+            continue
+        seen.add(number)
+        ordered.append(number)
+    return ordered
+
+
+def requested_paper_numbers(text: str) -> list[str] | None:
+    """用户是在点名要哪些题时，返回卷面题号。改答案、排除某题时不在这里筛。"""
+    raw = (text or "").strip()
+    if not raw or _SCOPE_EXCLUDE_RE.search(raw) or _SCOPE_EDIT_RE.search(raw):
+        return None
+    found: list[str] = []
+    for left, right in _QUESTION_WITH_MARK_RE.findall(raw):
+        found.extend(re.findall(r"\d{1,3}", left or right))
+    cued = bool(_SCOPE_CUE_RE.search(raw))
+    if cued or not found:
+        for match in _QUESTION_LIST_RE.finditer(raw):
+            found.extend(re.findall(r"\d{1,3}", match.group(1)))
+    found = _dedupe_numbers(found)
+    if not found:
+        return None
+    if cued:
+        return found
+    leftover = _QUESTION_WITH_MARK_RE.sub(" ", raw)
+    leftover = _QUESTION_LIST_RE.sub(" ", leftover)
+    leftover = re.sub(
+        r"帮我|请你|请|一下|识别|录入|看看|上传|图片|截图|只要|只看|只录|以及|还有|这张|这个|的|了|吧|题|第",
+        "",
+        leftover,
+    )
+    leftover = re.sub(r"[\s和与、,，。！!？?]+", "", leftover)
+    if leftover:
+        return None
+    return found
+
+
+def _paper_key(value: Any) -> str | None:
+    text = str(value or "").strip()
+    matched = re.search(r"(?<!\d)(\d{1,3})(?!\d)", text)
+    return matched.group(1) if matched else None
+
+
+def _keep_requested_questions(
+    items: list[dict[str, Any]], numbers: list[str]
+) -> tuple[list[dict[str, Any]] | None, list[str]]:
+    """按卷面题号留下点名的题。一个都对不上时返回 None，调用方保留原列表。"""
+    wanted = set(numbers)
+    kept = [item for item in items if _paper_key(item.get("paper_no")) in wanted]
+    hit = {_paper_key(item.get("paper_no")) for item in kept}
+    missing = [number for number in numbers if number not in hit]
+    if not kept:
+        return None, missing
+    return kept, missing
 
 
 def _require_turn() -> TurnCtx:
@@ -200,6 +274,57 @@ def _load_taxonomy(db: Session) -> tuple[list[dict[str, Any]], list[dict[str, An
     return question_types, knowledge_tags
 
 
+def _locate_source(raw: dict[str, Any], recognized: list[dict[str, Any]]) -> tuple[int | None, str | None]:
+    """目录序号优先。模型若把卷面题号填进 source_index，再按 paper_no 对上原题。"""
+    try:
+        source_index = int(raw.get("source_index"))
+    except (TypeError, ValueError):
+        source_index = None
+    if source_index is not None and 1 <= source_index <= len(recognized):
+        return source_index, None
+    wanted = _paper_key(raw.get("paper_no"))
+    if wanted is None and source_index is not None:
+        wanted = _paper_key(source_index)
+    if wanted:
+        hits = [
+            index
+            for index, item in enumerate(recognized, start=1)
+            if _paper_key(item.get("paper_no")) == wanted
+        ]
+        if len(hits) == 1:
+            return hits[0], None
+        if len(hits) > 1:
+            return None, f"卷面题号 {wanted} 对应了多道题，请改用目录里的 source_index"
+    shown = ", ".join(
+        f"{index}(卷面{item.get('paper_no')})" if item.get("paper_no") else str(index)
+        for index, item in enumerate(recognized, start=1)
+    )
+    return None, f"source_index={raw.get('source_index')} 对不上导入目录。请改用目录序号。当前题目：{shown}"
+
+
+def _selection_payload(recognized: list[dict[str, Any]], instruction: str) -> list[dict[str, Any]]:
+    """用户点了题号就只交这些题，否则全部交去导入。答案和题型沿用识别结果。"""
+    numbers = requested_paper_numbers(instruction or "")
+    chosen: set[int] | None = None
+    if numbers and any(_paper_key(item.get("paper_no")) for item in recognized):
+        kept, _missing = _keep_requested_questions(recognized, numbers)
+        if kept is not None:
+            chosen = {id(item) for item in kept}
+    payload: list[dict[str, Any]] = []
+    for index, item in enumerate(recognized, start=1):
+        if chosen is not None and id(item) not in chosen:
+            continue
+        answers = item.get("correct_answer") if isinstance(item.get("correct_answer"), list) else []
+        payload.append(
+            {
+                "source_index": index,
+                "correct_answer": answers,
+                "question_type_name": item.get("question_type_name") or "",
+            }
+        )
+    return payload
+
+
 def materialize_import(raw_items: Any, recognized: list[dict[str, Any]], db: Session) -> tuple[list[dict[str, Any]], str | None]:
     """把模型交来的协议参数对上识别原文和题型目录。对不上就返回给模型自己改。"""
     if isinstance(raw_items, str):
@@ -221,12 +346,9 @@ def materialize_import(raw_items: Any, recognized: list[dict[str, Any]], db: Ses
     for offset, raw in enumerate(raw_items, start=1):
         if not isinstance(raw, dict):
             return [], f"第 {offset} 项不是对象"
-        try:
-            source_index = int(raw.get("source_index"))
-        except (TypeError, ValueError):
-            return [], f"第 {offset} 项缺少 source_index"
-        if source_index < 1 or source_index > len(recognized):
-            return [], f"source_index={source_index} 超出识别结果，当前共 {len(recognized)} 题"
+        source_index, locate_error = _locate_source(raw, recognized)
+        if source_index is None:
+            return [], locate_error or f"第 {offset} 项缺少 source_index"
         if source_index in seen:
             continue
         seen.add(source_index)
@@ -379,18 +501,28 @@ class _RecognizeTool(ToolBase):
                 content=[TextBlock(text="还没有图片。请让用户先上传题目截图。")],
                 state=_error_state(),
             )
+        user_note = session.instruction.strip() or None
         try:
             question_types, knowledge_tags = _load_taxonomy(ctx.db)
             items, raw_text, model_name = await llm_service.extract_questions_from_images(
                 images=[_read_image(image) for image in session.images],
                 question_types=question_types,
                 knowledge_tags=knowledge_tags,
+                user_note=user_note,
             )
         except Exception as exc:
             logger.exception("对话录入识别失败")
             return ToolChunk(content=[TextBlock(text=f"识别失败：{exc}")], state=_error_state())
         if not items:
             return ToolChunk(content=[TextBlock(text="没有识别到题目，请让用户换一张更清晰的图。")], state=_error_state())
+        requested = requested_paper_numbers(user_note or "")
+        filtered = False
+        missing: list[str] = []
+        if requested and any(_paper_key(item.get("paper_no")) for item in items):
+            kept, missing = _keep_requested_questions(items, requested)
+            if kept is not None:
+                items = kept
+                filtered = True
         session.recognized = items
         session.raw_text = raw_text
         session.vision_model = model_name
@@ -407,7 +539,17 @@ class _RecognizeTool(ToolBase):
                     "warnings": item.get("warnings") or [],
                 }
             )
-        payload = json.dumps({"count": len(catalog), "items": catalog}, ensure_ascii=False)
+        payload = json.dumps(
+            {
+                "count": len(catalog),
+                "user_note": user_note,
+                "filtered": filtered,
+                "requested_paper_nos": requested or [],
+                "missing_paper_nos": missing,
+                "items": catalog,
+            },
+            ensure_ascii=False,
+        )
         from agentscope.message import ToolResultState
 
         return ToolChunk(content=[TextBlock(text=payload)], state=ToolResultState.SUCCESS)
@@ -589,6 +731,24 @@ def _parse_import_input(pending: Any) -> Any:
     return None
 
 
+async def _dock_import(session: EntrySession, db: Session) -> tuple[str, bool] | None:
+    """模型没调用导入时，仍把识别结果接上确认栏。"""
+    if not session.must_import or not session.recognized:
+        return None
+    items, error = materialize_import(
+        _selection_payload(session.recognized, session.instruction),
+        session.recognized,
+        db,
+    )
+    session.must_import = False
+    if error or not items:
+        return None
+    await _fill_missing_tags(db, items)
+    session.pending = None
+    session.preview = items
+    return "题目已放进确认栏，核对后即可录入。", True
+
+
 async def _settle(session: EntrySession, incoming: Any, db: Session) -> tuple[str, bool]:
     """跑到助手说出最终话，或停在待核对的导入上。返回 (回复, 是否在等待核对)。"""
     from agentscope.event import UserInterruptEvent
@@ -601,20 +761,29 @@ async def _settle(session: EntrySession, incoming: Any, db: Session) -> tuple[st
         if reply:
             texts.append(reply)
         if pending is None:
+            text = "\n".join(part for part in texts if part).strip()
+            docked = await _dock_import(session, db)
+            if docked:
+                extra, waiting = docked
+                return (f"{text}\n{extra}".strip() if text else extra), waiting
             session.pending = None
             session.preview = []
-            return "\n".join(part for part in texts if part).strip(), False
+            return text, False
         last_pending = pending
         items, error = materialize_import(_parse_import_input(pending), session.recognized, db)
         if error:
             current = _result_event(pending, error, ok=False)
             continue
         await _fill_missing_tags(db, items)
+        session.must_import = False
         session.pending = pending
         session.preview = items
         return "\n".join(part for part in texts if part).strip(), True
     if last_pending is not None:
         await _consume(session.agent, UserInterruptEvent(reply_id=last_pending.reply_id))
+    docked = await _dock_import(session, db)
+    if docked:
+        return docked
     session.pending = None
     session.preview = []
     return "这轮没能整理成可核对的题目。可以再说一次，或重新上传截图。", False
@@ -659,20 +828,37 @@ async def handle_user_turn(
         _ensure_agent(session)
         token = _turn.set(TurnCtx(session=session, db=db))
         try:
-            note = ""
+            said = text.strip()
+            session.instruction = said
+            hold = bool(_HOLD_IMPORT_RE.search(said))
             if new_images:
-                note = f"用户这次新上传了 {len(new_images)} 张图片，当前共 {len(session.images)} 张。请重新识别。"
-            said = text.strip() or "（用户没有额外说明）"
+                session.recognized = []
+                session.raw_text = None
+                session.vision_model = None
+            session.must_import = bool(new_images) and not hold
+            parts: list[str] = []
+            if new_images:
+                parts.append(
+                    f"用户这次新上传了 {len(new_images)} 张图片，当前共 {len(session.images)} 张。请重新识别。"
+                )
+            if said and hold:
+                parts.append(f"用户说明：{said}。过程按这句走，先不要调用导入。")
+            elif said:
+                parts.append(
+                    f"用户说明：{said}。过程按这句走，最后调用 import_wrong_questions，把要对上的题交去确认。"
+                )
+            else:
+                parts.append("用户没有额外说明。识别后把全部题目交给 import_wrong_questions。")
+            said = "\n".join(parts)
             if session.pending is not None:
-                feedback = "用户还没有确认录入。"
-                if note:
-                    feedback += note
-                feedback += f"用户补充：{said}。请按这个修改后重新调用 import_wrong_questions。"
+                feedback = f"用户还没有确认录入。{said}"
+                if not hold:
+                    feedback += " 请按这个修改后重新调用 import_wrong_questions。"
                 incoming = _result_event(session.pending, feedback, ok=False)
                 session.pending = None
                 session.preview = []
             else:
-                incoming = UserMsg(name="user", content="\n".join(part for part in (note, said) if part))
+                incoming = UserMsg(name="user", content=said)
             reply, waiting = await _settle(session, incoming, db)
             record_ai_usage(feature="entry_chat", model=settings.deepseek_model, ok=True)
             return _turn_from(session, reply, waiting=waiting)
@@ -700,8 +886,9 @@ async def confirm_pending(
 ) -> EntryTurn:
     session = _session_for(session_id, user_id)
     async with session.lock:
-        if session.pending is None or session.agent is None:
+        if session.agent is None or (session.pending is None and not session.preview):
             raise EntryChatError(409, "当前没有待核对的题目，请先上传题目截图")
+        session.must_import = False
         try:
             payloads = drafts_to_creates(
                 items,
@@ -727,9 +914,13 @@ async def confirm_pending(
             commit=True,
         )
         schedule_question_analysis(background_tasks, ids)
+        listed = "、".join(f"#{item_id}" for item_id in ids)
+        if session.pending is None or session.agent is None:
+            session.pending = None
+            session.preview = []
+            return _turn_from(session, f"已录入 {listed}", waiting=False, imported=ids)
         token = _turn.set(TurnCtx(session=session, db=db))
         try:
-            listed = "、".join(f"#{item_id}" for item_id in ids)
             notice = (
                 f"录入成功，共 {len(ids)} 题，题号 {listed}。"
                 "请用一句话告诉用户这些题号。不要再次调用 import_wrong_questions。"

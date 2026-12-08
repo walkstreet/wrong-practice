@@ -71,6 +71,16 @@ def _normalize_answers_for_storage(options: Any, answers: list[Any]) -> list[Any
     return [_normalize_answer_value_with_options(candidates, item) for item in answers]
 
 
+def _stored_options(db: Session, question_type_id: int, options: Any) -> Any:
+    """新中考题型的词库、原词、首字母都在题干里，选项列保持为空。"""
+    from app.services.zhongkao_types import is_zhongkao_type
+
+    type_obj = db.get(models.QuestionType, question_type_id)
+    if type_obj and is_zhongkao_type(type_obj.name):
+        return []
+    return options
+
+
 def _organization_id_for_creator(db: Session, created_by: int | None) -> int | None:
     if not created_by:
         return None
@@ -84,11 +94,12 @@ def create_wrong_question(
     *,
     created_by: int | None = None,
 ) -> models.WrongQuestion:
-    normalized_correct_answer = _normalize_answers_for_storage(payload.options, payload.correct_answer)
-    normalized_wrong_answer = _normalize_answers_for_storage(payload.options, payload.wrong_answer or [])
+    options = _stored_options(db, payload.question_type_id, payload.options)
+    normalized_correct_answer = _normalize_answers_for_storage(options, payload.correct_answer)
+    normalized_wrong_answer = _normalize_answers_for_storage(options, payload.wrong_answer or [])
     question = models.WrongQuestion(
         stem=payload.stem,
-        options=payload.options,
+        options=options,
         correct_answer=normalized_correct_answer,
         wrong_answer=normalized_wrong_answer,
         question_type_id=payload.question_type_id,
@@ -128,11 +139,12 @@ def _insert_wrong_questions(
 ) -> list[models.WrongQuestion]:
     created: list[models.WrongQuestion] = []
     for payload in items:
-        normalized_correct_answer = _normalize_answers_for_storage(payload.options, payload.correct_answer)
-        normalized_wrong_answer = _normalize_answers_for_storage(payload.options, payload.wrong_answer or [])
+        options = _stored_options(db, payload.question_type_id, payload.options)
+        normalized_correct_answer = _normalize_answers_for_storage(options, payload.correct_answer)
+        normalized_wrong_answer = _normalize_answers_for_storage(options, payload.wrong_answer or [])
         question = models.WrongQuestion(
             stem=payload.stem,
-            options=payload.options,
+            options=options,
             correct_answer=normalized_correct_answer,
             wrong_answer=normalized_wrong_answer,
             question_type_id=payload.question_type_id,
@@ -765,6 +777,9 @@ def review_question_claim(
 def update_wrong_question(db: Session, question: models.WrongQuestion, payload: schemas.WrongQuestionUpdate) -> models.WrongQuestion:
     updates = payload.model_dump(exclude_unset=True)
     knowledge_tag_ids = updates.pop("knowledge_tag_ids", None)
+    type_id = updates.get("question_type_id", question.question_type_id)
+    if "options" in updates or "question_type_id" in updates:
+        updates["options"] = _stored_options(db, type_id, updates.get("options", question.options))
     next_options = updates.get("options", question.options)
     if "correct_answer" in updates:
         updates["correct_answer"] = _normalize_answers_for_storage(next_options, updates["correct_answer"])

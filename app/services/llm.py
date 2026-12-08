@@ -21,10 +21,11 @@ SYSTEM_PROMPT = """你是一位资深英语教师，擅长句法分析与错题�
    - summary 必须点明本题考点（时态、从句、非谓语等）。
    - 只突出与考点相关的结构，不要把每个虚词都当成教学重点。
    - 若题干含 2～3 个相关短句，可返回多句。
-2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写**：不要做句子成分分析。
+2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写 / 新中考选词填空 / 新中考词性转换 / 新中考首字母填空 / 新中考回答问题**：不要做句子成分分析。
    - sentence_analyses 返回空数组，不要写 sentence_analysis。
    - 把精力放在 solving_analysis：结合语境讲清为什么选这个答案。
    - 任务型阅读：按小题讲解 Task 1 简答依据；Task 2 续写给结构要点与可接受内容，不要要求唯一措辞。
+   - 新中考选词填空：按空说明词库里为什么是这个词。新中考词性转换：只讲变形后的词。新中考首字母填空：给出完整单词及词形理由。新中考回答问题：按问说明短文依据，不要写成续写。
 3. **长文语法填空 / 改错**：可以做成分分析，但禁止把整段材料当作 target_sentence。
    - 只抽取含空格/横线/考查点的完整句子（最多 3 句）。
 4. 用户指定了分析句时：无论题型，只对指定句做成分分析。
@@ -869,7 +870,11 @@ _SKIP_SENTENCE_ANALYSIS_TYPE_RE = re.compile(
 
 
 def wants_sentence_analysis(question_type_name: str) -> bool:
+    from app.services.zhongkao_types import is_zhongkao_type
+
     name = question_type_name or ""
+    if is_zhongkao_type(name):
+        return False
     if _SENTENCE_ANALYSIS_TYPE_RE.search(name):
         return True
     if _SKIP_SENTENCE_ANALYSIS_TYPE_RE.search(name):
@@ -888,6 +893,8 @@ def build_user_prompt(
     note: str | None,
     focus_sentences: list[str] | None = None,
 ) -> str:
+    from app.services.zhongkao_types import zhongkao_focus_hint
+
     tags = "、".join(knowledge_tag_names) if knowledge_tag_names else "（未标注）"
     focus = [s.strip() for s in (focus_sentences or []) if s and s.strip()][:3]
 
@@ -902,6 +909,8 @@ def build_user_prompt(
 
 【指定分析句】
 {focus_block}"""
+    elif zhongkao_focus_hint(question_type_name):
+        focus_hint = zhongkao_focus_hint(question_type_name) or ""
     elif not wants_sentence_analysis(question_type_name):
         focus_hint = """请特别注意（语篇/听力/写作等）：
 1. 不要做句子成分分析。sentence_analyses 必须是空数组，不要编造 target_sentence。
@@ -1606,6 +1615,7 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
       "question_type_name": "必须从给定题型名称中选一个",
       "knowledge_tag_names": [],
       "difficulty": 1到5的整数或 null,
+      "paper_no": "卷面大题号，只要数字，如 23；没有则 null",
       "source": "来源猜测或 null",
       "note": "补充说明或 null",
       "confidence": 0到1的小数,
@@ -1621,7 +1631,7 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
 4. question_type_name 只能从用户提供的题型目录中选择；不确定时选最接近的并写入 warnings。
 5. knowledge_tag_names 固定返回空数组 []，知识点交给人工后续标注，不要猜测填写。
 6. 保持英文原文，不要翻译题干；尽量保留填空横线。
-7. **题号忽略**：若题目前有明显序号（如 61. / 62、 / （3） / 第12题），stem 中不要写入该序号，从真正题干文字开始。大题内部的 1. 2. 3. 小题号要保留。
+7. **题号**：若题目前有明显大题序号（如 61. / 62、 / （3） / 第12题），stem 里不要写这个序号，从真正题干开始；同时必须把该序号写入 paper_no（只写数字，如 "23"）。大题内部的 1. 2. 3. 小题号留在 stem 里，不要当成 paper_no。
 8. **题干与选项分离（必须）**：stem 只写材料、问题与填空横线，禁止把 A/B/C/D 选项抄进 stem。选项必须且只放在 options 字段（带字母前缀，如 "A. xxx"）。
 9. **难度 difficulty 必须给 1–5 整数**（题目完全看不清时才用 null）。评的是题目本身的认知负担，不是学生有没有做错。口径（英语试题，介于两档就低不就高）：
    - 1 入门：课标最常用词、单一考点、选项一眼可分、几乎不需上下文。
@@ -1636,21 +1646,40 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
     - 禁止把 Task 1 的 1/2/3… 拆成多题；禁止把 Task 2 续写拆成「书面表达」。
     - 多张图片是连续试卷页时，上一页短文与下一页 Task 必须拼进同一题。
     - 上一大题残留（完形选项、页眉页脚、背面透字）忽略；下一题号/大题（如 Exercise E、Complete the table）另开一题。
-    - options 必须 []。correct_answer 按小题顺序：Task 1 每问一项（可用 | 表示多可接受答案）；最后一项是 Task 2 范文或评分要点。卷面无答案时按小题数填空字符串占位（6 小题 → ["","","","","",""]），并在 warnings 写「答案未印在卷面，请人工填写；最后一项为续写范文/要点」。"""
+    - options 必须 []。correct_answer 按小题顺序：Task 1 每问一项（可用 | 表示多可接受答案）；最后一项是 Task 2 范文或评分要点。卷面无答案时按小题数填空字符串占位（6 小题 → ["","","","","",""]），并在 warnings 写「答案未印在卷面，请人工填写；最后一项为续写范文/要点」。
+11. **新中考题型（与常用题型分开，不要改名）**：
+    - 方框选词、词库填空：题型用「新中考选词填空」。一篇一个 item。词库写进 stem，options 必须 []，correct_answer 按空序写单词。
+    - 括号给原词、要求变形：题型用「新中考词性转换」。一题一句。options=[]，correct_answer 只写变形后的词。
+    - 语篇里给出首字母的填空：题型用「新中考首字母填空」。一篇一个 item。options=[]，correct_answer 写完整单词。
+    - Read the passage and answer the questions / 根据短文回答问题，且后面没有 Task 2 或续写：题型用「新中考回答问题」。短文和全部问题合成 1 题。options=[]，correct_answer 按问序，每问一项。不要改成「任务型阅读」或「书面表达」。
+    - 只有出现 Task 1 / Task 2 或明确续写要求时，才用「任务型阅读」。"""
 
 
 def _build_extract_user_text(
     *,
     question_types: list[dict[str, Any]],
     knowledge_tags: list[dict[str, Any]],
+    user_note: str | None = None,
 ) -> str:
     type_lines = (
         "\n".join(f"- id={t['id']} category={t.get('category') or '其他'} name={t['name']}" for t in question_types)
         or "- （无）"
     )
     tag_lines = "\n".join(f"- id={t['id']} name={t['name']}" for t in knowledge_tags) or "- （无）"
+    note = (user_note or "").strip()
+    note_block = ""
+    if note:
+        note_block = f"""
+【用户这次的说明，优先于“把图里的题都识别出来”】
+{note}
+
+必须按这句说明做，但每题仍输出完整字段（stem、options、correct_answer、question_type_name、paper_no），否则后面无法导入：
+- 用户明确只要某几题（如「只要第23、30题」「帮我识别23题和30题」）时，items 里只放这些卷面题，其他题不要输出。题号以卷面印刷序号为准，不要用你自己从 1 开始编的顺序。paper_no 写这个卷面数字。
+- 用户是在说明看哪一栏、答案写在哪里、学生选了什么、这是什么题型时，按说明读图和填答案。句子里顺便出现题号，不要因此丢掉其他题。
+- 没点名范围时，仍识别图中全部题目。
+"""
     return f"""请识别下列英语试卷/题目图片，抽取为结构化题目列表。
-注意：题目前若有明显大题号/序号，请在 stem 中省略，不要保留；大题内部的 1. 2. 3. 小题号要保留。
+注意：题目前若有明显大题号/序号，stem 中省略，但 paper_no 必须写这个数字；大题内部的 1. 2. 3. 小题号要留在 stem。
 注意：stem 不要包含 A/B/C/D 选项列表，选项只写入 options。
 注意：多图为连续试卷页。阅读材料后的 Task 1 / Task 2（含简答与续写）必须与材料合成 1 题，题型用「任务型阅读」，不要拆开。
 
@@ -1659,8 +1688,21 @@ def _build_extract_user_text(
 
 【可选知识点目录】
 {tag_lines}
-
+{note_block}
 请为每题按 1–5 难度口径填写 difficulty，然后返回 raw_text + items JSON。"""
+
+
+def _clean_paper_no(value: Any) -> str | None:
+    """卷面大题号只保留数字。Task 1 这类小题标记不当成卷面题号。"""
+    text = str(value or "").strip()
+    if not text or text.lower() in {"null", "none"}:
+        return None
+    matched = re.match(r"^(?:第\s*)?(\d{1,3})\s*(?:题)?(?:\s|$|[.．、:：)）])?", text)
+    if not matched:
+        return None
+    if re.match(r"^(?:task|exercise)\b", text, re.IGNORECASE):
+        return None
+    return matched.group(1)
 
 
 def _leading_question_label(stem: str) -> str | None:
@@ -1886,7 +1928,9 @@ def _resolve_ids_from_names(
 
     raw_stem = str(item.get("stem") or "")
     stripped_stem = _strip_leading_question_number(raw_stem)
-    paper_no = _leading_question_label(raw_stem) if stripped_stem != raw_stem.strip() else None
+    paper_no = _clean_paper_no(item.get("paper_no"))
+    if paper_no is None and stripped_stem != raw_stem.strip():
+        paper_no = _leading_question_label(raw_stem)
     stem, options = _separate_stem_and_options(stripped_stem, options)
 
     return {
@@ -1997,8 +2041,13 @@ def _merge_answer_lists(left: Any, right: Any) -> list[Any]:
 def _apply_task_reading_type(item: dict[str, Any], type_by_name: dict[str, int]) -> None:
     from app.services.task_reading import TASK_READING_TYPE_NAME, infer_open_slots, is_task_reading
 
+    from app.services.zhongkao_types import is_zhongkao_type
+
     stem = str(item.get("stem") or "")
     type_name = str(item.get("question_type_name") or "")
+    if is_zhongkao_type(type_name):
+        item["options"] = []
+        return
     if not is_task_reading(stem, type_name):
         return
     if TASK_READING_TYPE_NAME in type_by_name:
@@ -2030,6 +2079,7 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
         looks_like_task_fragment,
         looks_like_task_passage,
     )
+    from app.services.zhongkao_types import is_zhongkao_type
 
     merged: list[dict[str, Any]] = []
     for item in items:
@@ -2037,9 +2087,14 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
         if merged:
             prev = merged[-1]
             prev_stem = str(prev.get("stem") or "")
+            named_zhongkao = is_zhongkao_type(str(item.get("question_type_name") or "")) or is_zhongkao_type(
+                str(prev.get("question_type_name") or "")
+            )
             prev_is_task = looks_like_task_passage(prev_stem) or looks_like_task_fragment(prev_stem)
-            should_merge = prev_is_task and (
-                looks_like_task_fragment(stem) or looks_like_numbered_subquestion(stem)
+            should_merge = (
+                not named_zhongkao
+                and prev_is_task
+                and (looks_like_task_fragment(stem) or looks_like_numbered_subquestion(stem))
             )
             if should_merge:
                 prev["stem"] = prev_stem.rstrip() + "\n\n" + stem.lstrip()
@@ -2062,6 +2117,7 @@ async def extract_questions_from_images(
     images: list[tuple[str, bytes]],
     question_types: list[dict[str, Any]],
     knowledge_tags: list[dict[str, Any]],
+    user_note: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, str]:
     """用本地/兼容 OpenAI 的视觉大模型直接看图识别错题。
 
@@ -2096,6 +2152,7 @@ async def extract_questions_from_images(
             "text": _build_extract_user_text(
                 question_types=question_types,
                 knowledge_tags=prompt_tags,
+                user_note=user_note,
             ),
         }
     ]
@@ -2359,14 +2416,22 @@ GENERATE_PRACTICE_SYSTEM_PROMPT = """你是资深中学英语命题教师。请�
 8. 听力理解：用文字材料代替录音，stem 写「听下面材料（文本）」+ 短文本 + 问题。
 9. 完形/阅读/七选五：材料宜短（约 80～180 词），小题 3～5 个即可。
 10. stem 只写题干/材料/问题，不要把 A/B/C/D 选项写进 stem；选项只放 options。
-11. 任务型阅读：一篇短文 + Task 1 简答 + Task 2 续写必须是 1 道题。stem 含材料与全部任务；options=[]；correct_answer 按小题数组，最后一项为续写范文或要点。"""
+11. 任务型阅读：一篇短文 + Task 1 简答 + Task 2 续写必须是 1 道题。stem 含材料与全部任务；options=[]；correct_answer 按小题数组，最后一项为续写范文或要点。
+12. 新中考选词填空：一篇短文，约 6～8 空，词库（含 1～2 个干扰词）写在 stem 末尾。options=[]。correct_answer 按空序给词。
+13. 新中考词性转换：只出 1 个句子，括号给出原词。options=[]。correct_answer 只有变形后的那一个词。
+14. 新中考首字母填空：一篇短文，约 6～8 空，空位保留首字母（如 h_____）。options=[]。correct_answer 写完整单词。
+15. 新中考回答问题：一篇短文加 4～6 个简答题，不要续写。options=[]。correct_answer 按问序，每问一个简答。"""
 
 
 _LONG_FORM_TYPE_KEYWORDS = ("完形", "阅读", "七选五", "任务型", "书面表达", "听力")
 
 
 def _is_long_form_question_type(name: str) -> bool:
+    from app.services.zhongkao_types import is_zhongkao_long_form
+
     text = name or ""
+    if is_zhongkao_long_form(text):
+        return True
     return any(k in text for k in _LONG_FORM_TYPE_KEYWORDS)
 
 
@@ -2443,8 +2508,12 @@ def _normalize_generated_practice_item(
     if isinstance(payload.get("knowledge_tag_names"), str):
         payload["knowledge_tag_names"] = [payload["knowledge_tag_names"]]
     normalized = _resolve_ids_from_names(payload, type_by_name=type_by_name, tag_by_name=tag_by_name)
+    from app.services.zhongkao_types import is_zhongkao_type
+
     if not normalized["stem"]:
         return None
+    if is_zhongkao_type(question_type_name):
+        normalized["options"] = []
     normalized["question_type_id"] = question_type_id
     normalized["question_type_name"] = question_type_name
     normalized["source"] = GENERATE_PRACTICE_SOURCE

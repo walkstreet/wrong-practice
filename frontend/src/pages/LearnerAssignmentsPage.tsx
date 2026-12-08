@@ -22,6 +22,7 @@ import { formatDateTimeLocal } from '../utils/datetime';
 import { splitStemBlanks, slotLabel } from '../utils/fillBlanks';
 import { userAssignmentStatusLabel } from '../utils/labels';
 import { isTaskReadingType } from '../utils/questionTypes';
+import { zhongkaoProfile } from '../utils/zhongkaoTypes';
 
 const FILTER_THEME = {
   token: {
@@ -476,6 +477,43 @@ export default function LearnerAssignmentsPage({
   }
 
   function renderQuestion(q: LearnerQuestion) {
+    const zhongkao = zhongkaoProfile(q.question_type_name);
+    if (zhongkao && (zhongkao.answerMode === "short" || zhongkao.answerMode === "word")) {
+      const count = q.fill_slots?.length || 1;
+      const draft = getFillDraft(q.wrong_question_id, count);
+      const writeSlot = (slotIndex: number, value: string) => {
+        const next = getFillDraft(q.wrong_question_id, count);
+        next[slotIndex] = value;
+        setDraft(q.wrong_question_id, next);
+      };
+      return (
+        <div className="exam-fills">
+          <p className="exam-stem">{q.stem}</p>
+          <p className="exam-hint">
+            {zhongkao.examHint}共 {count} {zhongkao.unitLabel}。
+          </p>
+          {Array.from({ length: count }, (_, slotIndex) => (
+            <label key={`${q.wrong_question_id}-zk-${slotIndex}`} className="exam-fill">
+              <span>{zhongkao.answerMode === "word" ? "变形后的词" : `第 ${slotIndex + 1} 题`}</span>
+              {zhongkao.answerMode === "word" ? (
+                <Input
+                  placeholder={zhongkao.slotPlaceholder}
+                  value={draft[slotIndex] || ""}
+                  onChange={(e) => writeSlot(slotIndex, e.target.value)}
+                />
+              ) : (
+                <Input.TextArea
+                  rows={3}
+                  placeholder={zhongkao.slotPlaceholder}
+                  value={draft[slotIndex] || ""}
+                  onChange={(e) => writeSlot(slotIndex, e.target.value)}
+                />
+              )}
+            </label>
+          ))}
+        </div>
+      );
+    }
     if (isFlatChoiceOptions(q.options)) {
       const options = shuffledOptionMap.flat[q.wrong_question_id] || [];
       if (q.multiple) {
@@ -615,7 +653,11 @@ export default function LearnerAssignmentsPage({
           ) : (
             <p className="exam-stem">{q.stem}</p>
           )}
-          <p className="exam-hint">每个空单独填写，不会的可以留空。共 {fillable.length} 个空，按空计分。</p>
+          <p className="exam-hint">
+            {zhongkao
+              ? `${zhongkao.examHint}共 ${fillable.length} ${zhongkao.unitLabel}，按${zhongkao.unitLabel}计分。`
+              : `每个空单独填写，不会的可以留空。共 ${fillable.length} 个空，按空计分。`}
+          </p>
           {extraSlots.map((slotIndex) => (
             <label key={`extra-${slotIndex}`} className="exam-fill">
               <span>第 {fillable.indexOf(slotIndex) + 1} 空</span>
@@ -815,6 +857,7 @@ export default function LearnerAssignmentsPage({
                 {[...review.questions]
                   .sort((a, b) => a.question_order - b.question_order)
                   .map((q, idx) => {
+                    const zhongkao = zhongkaoProfile(q.question_type_name);
                     const unanswered = q.user_answer == null;
                     const totalSlots = q.total_slots || q.fill_slots?.filter(Boolean).length || 1;
                     const correctSlots = q.correct_slots ?? 0;
@@ -829,11 +872,11 @@ export default function LearnerAssignmentsPage({
                         <div className="exam-result-main">
                           <div className="exam-kicker">
                             第 {idx + 1} 题
-                            {partial ? ` · ${correctSlots}/${totalSlots} 空` : ''}
+                            {partial ? ` · ${correctSlots}/${totalSlots} ${zhongkao?.unitLabel || "空"}` : ''}
                           </div>
                           <p>{q.stem}</p>
                           {flags.length > 1 ? (
-                            <div className={q.slot_kinds?.includes('writing') ? 'exam-slot-stack' : 'exam-slot-list'}>
+                            <div className={q.slot_kinds?.includes('writing') || zhongkao?.answerMode === 'short' ? 'exam-slot-stack' : 'exam-slot-list'}>
                               {flags.map((ok, slotIdx) => {
                                 const sourceIdx =
                                   q.fill_slots?.length
