@@ -37,9 +37,10 @@ def is_task_reading_stem(stem: str | None) -> bool:
 
 
 def is_task_reading(stem: str | None, question_type_name: str | None = None) -> bool:
+    from app.services.gaokao_types import is_gaokao_type
     from app.services.zhongkao_types import is_zhongkao_type
 
-    if is_zhongkao_type(question_type_name):
+    if is_zhongkao_type(question_type_name) or is_gaokao_type(question_type_name):
         return False
     return is_task_reading_type(question_type_name) or is_task_reading_stem(stem)
 

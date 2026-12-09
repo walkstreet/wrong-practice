@@ -222,7 +222,7 @@ export function buildAnswerLayout(params: {
     };
   }
 
-  if (/单项选择/.test(name)) {
+  if (/单项选择|听力/.test(name)) {
     return {
       extra: "填选项字母，或直接写选项全文。",
       hideOptions: false,

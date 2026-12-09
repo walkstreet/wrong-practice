@@ -76,14 +76,16 @@ def _stored_options(db: Session, question_type_id: int, options: Any) -> Any:
 
     六选五若把六个句子写在同一行，存成一维列表，按空计分。
     """
+    from app.services.gaokao_types import clears_options as gaokao_clears_options
+    from app.services.gaokao_types import flattens_shared_options
     from app.services.zhongkao_types import ZHONGKAO_SIX_CHOOSE_FIVE, clears_options
 
     type_obj = db.get(models.QuestionType, question_type_id)
     name = type_obj.name if type_obj else ""
-    if clears_options(name):
+    if clears_options(name) or gaokao_clears_options(name):
         return []
     if (
-        name == ZHONGKAO_SIX_CHOOSE_FIVE
+        (name == ZHONGKAO_SIX_CHOOSE_FIVE or flattens_shared_options(name))
         and isinstance(options, list)
         and len(options) == 1
         and isinstance(options[0], list)
@@ -2852,9 +2854,12 @@ def _learner_fill_slots(
     stem: str = "",
     question_type_name: str | None = None,
 ) -> list[bool] | None:
+    from app.services.gaokao_types import gaokao_fill_count
     from app.services.zhongkao_types import zhongkao_fill_count
 
-    shared_count = zhongkao_fill_count(question_type_name, stem, correct_answer)
+    shared_count = zhongkao_fill_count(question_type_name, stem, correct_answer) or gaokao_fill_count(
+        question_type_name, stem, correct_answer
+    )
     if shared_count:
         return [True] * shared_count
     if _is_flat_string_list(options) or _is_grouped_string_list(options):
@@ -2883,11 +2888,14 @@ def _learner_slot_kinds(
     stem: str = "",
     question_type_name: str | None = None,
 ) -> list[str] | None:
+    from app.services.gaokao_types import gaokao_slot_kinds
     from app.services.zhongkao_types import zhongkao_slot_kinds
 
-    zhongkao_kinds = zhongkao_slot_kinds(question_type_name, stem, correct_answer)
-    if zhongkao_kinds:
-        return zhongkao_kinds
+    paper_kinds = zhongkao_slot_kinds(question_type_name, stem, correct_answer) or gaokao_slot_kinds(
+        question_type_name, stem, correct_answer
+    )
+    if paper_kinds:
+        return paper_kinds
     if not is_task_reading(stem, question_type_name):
         return None
     if _is_flat_string_list(options) or _is_grouped_string_list(options):

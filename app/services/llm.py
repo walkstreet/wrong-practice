@@ -21,11 +21,12 @@ SYSTEM_PROMPT = """你是一位资深英语教师，擅长句法分析与错题�
    - summary 必须点明本题考点（时态、从句、非谓语等）。
    - 只突出与考点相关的结构，不要把每个虚词都当成教学重点。
    - 若题干含 2～3 个相关短句，可返回多句。
-2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写 / 新中考语篇语法选择 / 新中考选词填空 / 新中考词性转换 / 新中考句式表达 / 新中考非连续性文本 / 新中考六选五 / 新中考回答问题**：不要做句子成分分析。
+2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写 / 新中考语篇语法选择 / 新中考选词填空 / 新中考词性转换 / 新中考句式表达 / 新中考非连续性文本 / 新中考六选五 / 新中考回答问题 / 高考语法填空 / 高考十一选十 / 高考完形填空 / 高考阅读理解 / 高考六选四 / 高考概要写作 / 高考中译英 / 高考写作**：不要做句子成分分析。
    - sentence_analyses 返回空数组，不要写 sentence_analysis。
    - 把精力放在 solving_analysis：结合语境讲清为什么选这个答案。
    - 任务型阅读：按小题讲解 Task 1 简答依据；Task 2 续写给结构要点与可接受内容，不要要求唯一措辞。
    - 新中考语篇语法选择、非连续性文本、六选五：按空或按小题对照选项讲依据。新中考选词填空：按空说明对应词库里为什么是这个词。新中考词性转换：按空讲括号原词如何变形。新中考句式表达：按句讲中文提示对应的句式。新中考回答问题：前几问讲短文依据，最后一问是约 30 词微写作，不要写成续写。
+   - 上海高考：语法填空有提示词时只变形、不改词性，无提示词时每空一个虚词。十一选十按空讲词库，有一个词多余。六选四有两句多余。概要写作 60 词以内，用自己的话。中译英按句讲可接受译法。写作 120 词左右，不要写成读后续写。
 3. **长文语法填空 / 改错**：可以做成分分析，但禁止把整段材料当作 target_sentence。
    - 只抽取含空格/横线/考查点的完整句子（最多 3 句）。
 4. 用户指定了分析句时：无论题型，只对指定句做成分分析。
@@ -870,10 +871,11 @@ _SKIP_SENTENCE_ANALYSIS_TYPE_RE = re.compile(
 
 
 def wants_sentence_analysis(question_type_name: str) -> bool:
+    from app.services.gaokao_types import is_gaokao_type
     from app.services.zhongkao_types import is_zhongkao_type
 
     name = question_type_name or ""
-    if is_zhongkao_type(name):
+    if is_zhongkao_type(name) or is_gaokao_type(name):
         return False
     if _SENTENCE_ANALYSIS_TYPE_RE.search(name):
         return True
@@ -893,6 +895,7 @@ def build_user_prompt(
     note: str | None,
     focus_sentences: list[str] | None = None,
 ) -> str:
+    from app.services.gaokao_types import gaokao_focus_hint
     from app.services.zhongkao_types import zhongkao_focus_hint
 
     tags = "、".join(knowledge_tag_names) if knowledge_tag_names else "（未标注）"
@@ -911,6 +914,8 @@ def build_user_prompt(
 {focus_block}"""
     elif zhongkao_focus_hint(question_type_name):
         focus_hint = zhongkao_focus_hint(question_type_name) or ""
+    elif gaokao_focus_hint(question_type_name):
+        focus_hint = gaokao_focus_hint(question_type_name) or ""
     elif not wants_sentence_analysis(question_type_name):
         focus_hint = """请特别注意（语篇/听力/写作等）：
 1. 不要做句子成分分析。sentence_analyses 必须是空数组，不要编造 target_sentence。
@@ -1656,7 +1661,16 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
     - 长篇 Choose the best word for each blank：题型用「完形填空」，不要新建名称。options 按空二维数组，correct_answer 填字母。
     - 六选五句子还原（A–F 选五个，一句多余）：题型用「新中考六选五」，不要用「七选五」。options 用一维数组，按 A 到 F 各写一项。correct_answer 按空序填字母。
     - Read the story and answer the questions，且最后一题是约 30 词的开放写作：题型用「新中考回答问题」。短文、简答和微写作合成 1 题。options=[]，correct_answer 按问序，最后一项是微写作范文或要点。不要改成「任务型阅读」或「书面表达」。
-    - 只有出现 Task 1 / Task 2 或明确续写故事时，才用「任务型阅读」。"""
+    - 只有出现 Task 1 / Task 2 或明确续写故事时，才用「任务型阅读」。
+12. **上海高考笔试（不要用全国卷的七选五、应用文、读后续写）**：
+    - 语法填空：题型用「高考语法填空」。一篇一个 item。有提示词的空把原词留在 stem 括号里，无提示词的空只留横线。options=[]，correct_answer 按空序写词。
+    - 十一选十：题型用「高考十一选十」。options 是 11 个词，correct_answer 按空序填字母，留一个词不用。
+    - 完形填空：题型用「高考完形填空」。options 按空二维数组，correct_answer 填字母。
+    - 阅读四选一：题型用「高考阅读理解」。一篇一个 item，options 按小题二维数组。
+    - 六选四：题型用「高考六选四」，不要用「七选五」。options 是 6 个句子，correct_answer 按空序填字母，留两句不用。
+    - 概要写作：题型用「高考概要写作」。短文一个 item，options=[]，correct_answer 一项，60 词以内的范文或要点。
+    - 中译英：题型用「高考中译英」。若干中文句子合成 1 题，options=[]，correct_answer 按句写英文。
+    - 写作：题型用「高考写作」。options=[]，correct_answer 一项，120 词左右的范文或要点。不要改成「书面表达」或读后续写。"""
 
 
 def _build_extract_user_text(
@@ -2045,12 +2059,14 @@ def _merge_answer_lists(left: Any, right: Any) -> list[Any]:
 def _apply_task_reading_type(item: dict[str, Any], type_by_name: dict[str, int]) -> None:
     from app.services.task_reading import TASK_READING_TYPE_NAME, infer_open_slots, is_task_reading
 
+    from app.services.gaokao_types import clears_options as gaokao_clears_options
+    from app.services.gaokao_types import is_gaokao_type
     from app.services.zhongkao_types import clears_options, is_zhongkao_type
 
     stem = str(item.get("stem") or "")
     type_name = str(item.get("question_type_name") or "")
-    if is_zhongkao_type(type_name):
-        if clears_options(type_name):
+    if is_zhongkao_type(type_name) or is_gaokao_type(type_name):
+        if clears_options(type_name) or gaokao_clears_options(type_name):
             item["options"] = []
         return
     if not is_task_reading(stem, type_name):
@@ -2084,6 +2100,7 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
         looks_like_task_fragment,
         looks_like_task_passage,
     )
+    from app.services.gaokao_types import is_gaokao_type
     from app.services.zhongkao_types import is_zhongkao_type
 
     merged: list[dict[str, Any]] = []
@@ -2092,12 +2109,15 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
         if merged:
             prev = merged[-1]
             prev_stem = str(prev.get("stem") or "")
-            named_zhongkao = is_zhongkao_type(str(item.get("question_type_name") or "")) or is_zhongkao_type(
-                str(prev.get("question_type_name") or "")
+            named_paper = (
+                is_zhongkao_type(str(item.get("question_type_name") or ""))
+                or is_zhongkao_type(str(prev.get("question_type_name") or ""))
+                or is_gaokao_type(str(item.get("question_type_name") or ""))
+                or is_gaokao_type(str(prev.get("question_type_name") or ""))
             )
             prev_is_task = looks_like_task_passage(prev_stem) or looks_like_task_fragment(prev_stem)
             should_merge = (
-                not named_zhongkao
+                not named_paper
                 and prev_is_task
                 and (looks_like_task_fragment(stem) or looks_like_numbered_subquestion(stem))
             )
@@ -2428,17 +2448,21 @@ GENERATE_PRACTICE_SYSTEM_PROMPT = """你是资深中学英语命题教师。请�
 15. 新中考句式表达：一段对话里 3 句需按中文提示补全。options=[]。correct_answer 按句给英文，可接受说法放在同一项。
 16. 新中考非连续性文本：一份海报或通知加 4～5 道选择题。options 按小题二维数组。correct_answer 填字母。
 17. 新中考六选五：一篇短文 5 个空，options 是 6 个句子。correct_answer 按空序填字母，留一句不用。
-18. 新中考回答问题：一篇短文、5 道简答和 1 道约 30 词微写作。options=[]。correct_answer 共 6 项，最后一项是微写作范文或要点。"""
+18. 新中考回答问题：一篇短文、5 道简答和 1 道约 30 词微写作。options=[]。correct_answer 共 6 项，最后一项是微写作范文或要点。
+19. 上海高考不要出全国卷的七选五、应用文或读后续写。语法填空用「高考语法填空」：有提示词只变形，无提示词每空一个虚词，options=[]。
+20. 高考十一选十：11 个词选 10 个，每词一次。高考六选四：6 句选 4 句。高考完形填空、高考阅读理解按小题给二维 options。
+21. 高考概要写作：60 词以内，options=[]。高考中译英：若干中文句子合成 1 题。高考写作：120 词左右，options=[]。"""
 
 
 _LONG_FORM_TYPE_KEYWORDS = ("完形", "阅读", "七选五", "任务型", "书面表达", "听力")
 
 
 def _is_long_form_question_type(name: str) -> bool:
+    from app.services.gaokao_types import is_gaokao_type
     from app.services.zhongkao_types import is_zhongkao_long_form
 
     text = name or ""
-    if is_zhongkao_long_form(text):
+    if is_zhongkao_long_form(text) or is_gaokao_type(text):
         return True
     return any(k in text for k in _LONG_FORM_TYPE_KEYWORDS)
 
@@ -2516,11 +2540,12 @@ def _normalize_generated_practice_item(
     if isinstance(payload.get("knowledge_tag_names"), str):
         payload["knowledge_tag_names"] = [payload["knowledge_tag_names"]]
     normalized = _resolve_ids_from_names(payload, type_by_name=type_by_name, tag_by_name=tag_by_name)
+    from app.services.gaokao_types import clears_options as gaokao_clears_options
     from app.services.zhongkao_types import clears_options
 
     if not normalized["stem"]:
         return None
-    if clears_options(question_type_name):
+    if clears_options(question_type_name) or gaokao_clears_options(question_type_name):
         normalized["options"] = []
     normalized["question_type_id"] = question_type_id
     normalized["question_type_name"] = question_type_name

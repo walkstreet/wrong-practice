@@ -938,7 +938,7 @@ export default function LearnerAssignmentsPage({
         return renderSharedPicker(q, parsed.passage, options, count, zhongkao.examHint);
       }
     }
-    if (zhongkao && (zhongkao.answerMode === "short" || zhongkao.answerMode === "mixed")) {
+    if (zhongkao && (zhongkao.answerMode === "short" || zhongkao.answerMode === "mixed" || zhongkao.answerMode === "writing")) {
       const count = q.fill_slots?.length || (zhongkao.trailingWriting ? 2 : 1);
       const draft = getFillDraft(q.wrong_question_id, count);
       const writeSlot = (slotIndex: number, value: string) => {
@@ -954,15 +954,17 @@ export default function LearnerAssignmentsPage({
         <div className="exam-fills">
           <p className="exam-hint">{zhongkao.examHint}</p>
           {Array.from({ length: count }, (_, slotIndex) => {
-            const writing = zhongkao.trailingWriting && slotIndex === count - 1;
+            const writing = zhongkao.answerMode === "writing" || (zhongkao.trailingWriting && slotIndex === count - 1);
             const ask = readable.asks[slotIndex];
-            const label = ask || (writing ? "微写作" : `第 ${slotIndex + 1} ${zhongkao.unitLabel}`);
+            const label = ask || (writing
+              ? (zhongkao.writingLabel || (zhongkao.answerMode === "writing" ? "写作" : "微写作"))
+              : `第 ${slotIndex + 1} ${zhongkao.unitLabel}`);
             return (
               <label key={`${q.wrong_question_id}-zk-${slotIndex}`} className={`exam-fill${writing ? ' is-write' : ''}`}>
                 <span>{label}</span>
                 <Input.TextArea
-                  rows={writing ? 5 : 2}
-                  placeholder={writing ? "约 30 词" : zhongkao.examPlaceholder || "写下你的答案"}
+                  rows={writing ? Math.max(zhongkao.slotRows, 5) : 2}
+                  placeholder={zhongkao.examPlaceholder || "写下你的答案"}
                   value={draft[slotIndex] || ""}
                   onChange={(e) => writeSlot(slotIndex, e.target.value)}
                 />
