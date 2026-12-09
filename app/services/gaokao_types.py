@@ -5,14 +5,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-GAOKAO_GRAMMAR = "高考语法填空"
-GAOKAO_WORD_BANK = "高考十一选十"
-GAOKAO_CLOZE = "高考完形填空"
-GAOKAO_READING = "高考阅读理解"
-GAOKAO_SIX_CHOOSE_FOUR = "高考六选四"
-GAOKAO_SUMMARY = "高考概要写作"
-GAOKAO_TRANSLATION = "高考中译英"
-GAOKAO_WRITING = "高考写作"
+GAOKAO_GRAMMAR = "上海高考语法填空"
+GAOKAO_WORD_BANK = "上海高考十一选十"
+GAOKAO_CLOZE = "上海高考完形填空"
+GAOKAO_READING = "上海高考阅读理解"
+GAOKAO_SIX_CHOOSE_FOUR = "上海高考六选四"
+GAOKAO_SUMMARY = "上海高考概要写作"
+GAOKAO_TRANSLATION = "上海高考中译英"
+GAOKAO_WRITING = "上海高考写作"
 
 GAOKAO_TYPE_NAMES = (
     GAOKAO_GRAMMAR,

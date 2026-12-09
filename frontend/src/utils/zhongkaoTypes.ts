@@ -40,13 +40,13 @@ export interface ZhongkaoTypeProfile {
   writingLabel?: string;
 }
 
-export const ZHONGKAO_GRAMMAR = "新中考语篇语法选择";
-export const ZHONGKAO_WORD_BANK = "新中考选词填空";
-export const ZHONGKAO_WORD_FORM = "新中考词性转换";
-export const ZHONGKAO_SENTENCE = "新中考句式表达";
-export const ZHONGKAO_MULTIMODAL = "新中考非连续性文本";
-export const ZHONGKAO_SIX_CHOOSE_FIVE = "新中考六选五";
-export const ZHONGKAO_QA = "新中考回答问题";
+export const ZHONGKAO_GRAMMAR = "上海新中考语篇语法选择";
+export const ZHONGKAO_WORD_BANK = "上海新中考选词填空";
+export const ZHONGKAO_WORD_FORM = "上海新中考词性转换";
+export const ZHONGKAO_SENTENCE = "上海新中考句式表达";
+export const ZHONGKAO_MULTIMODAL = "上海新中考非连续性文本";
+export const ZHONGKAO_SIX_CHOOSE_FIVE = "上海新中考六选五";
+export const ZHONGKAO_QA = "上海新中考回答问题";
 
 const PROFILES: ZhongkaoTypeProfile[] = [
   {
@@ -181,7 +181,7 @@ const PROFILES: ZhongkaoTypeProfile[] = [
 
 const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
   {
-    name: "高考语法填空",
+    name: "上海高考语法填空",
     answerMode: "blank",
     storesOptions: false,
     trailingWriting: false,
@@ -199,7 +199,7 @@ const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
     unitLabel: "空",
   },
   {
-    name: "高考十一选十",
+    name: "上海高考十一选十",
     answerMode: "shared",
     storesOptions: true,
     trailingWriting: false,
@@ -217,7 +217,7 @@ const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
     unitLabel: "空",
   },
   {
-    name: "高考完形填空",
+    name: "上海高考完形填空",
     answerMode: "choice",
     storesOptions: true,
     trailingWriting: false,
@@ -235,7 +235,7 @@ const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
     unitLabel: "空",
   },
   {
-    name: "高考阅读理解",
+    name: "上海高考阅读理解",
     answerMode: "choice",
     storesOptions: true,
     trailingWriting: false,
@@ -253,7 +253,7 @@ const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
     unitLabel: "题",
   },
   {
-    name: "高考六选四",
+    name: "上海高考六选四",
     answerMode: "shared",
     storesOptions: true,
     trailingWriting: false,
@@ -271,7 +271,7 @@ const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
     unitLabel: "空",
   },
   {
-    name: "高考概要写作",
+    name: "上海高考概要写作",
     answerMode: "writing",
     storesOptions: false,
     trailingWriting: false,
@@ -292,7 +292,7 @@ const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
     writingLabel: "概要",
   },
   {
-    name: "高考中译英",
+    name: "上海高考中译英",
     answerMode: "short",
     storesOptions: false,
     trailingWriting: false,
@@ -311,7 +311,7 @@ const GAOKAO_PROFILES: ZhongkaoTypeProfile[] = [
     unitLabel: "句",
   },
   {
-    name: "高考写作",
+    name: "上海高考写作",
     answerMode: "writing",
     storesOptions: false,
     trailingWriting: false,
