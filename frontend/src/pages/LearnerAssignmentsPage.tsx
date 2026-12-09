@@ -1,7 +1,7 @@
 import { LeftOutlined } from '@ant-design/icons';
 import { ConfigProvider, Input, Modal, message } from 'antd';
 import axios from 'axios';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 
 import {
   getMyAssignment,
@@ -38,10 +38,318 @@ interface LearnerAssignmentsPageProps {
   entryAssignmentId?: number;
 }
 
+const TRAILING_ASK_RE = /^\s*\d{1,3}\s*[.、．]\s+(\S.*)$/;
+
+function splitTrailingAsks(text: string): { body: string; asks: string[] } {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  const lines = normalized.split('\n');
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end -= 1;
+  let start = end;
+  const asks: string[] = [];
+  while (start > 0) {
+    const matched = lines[start - 1].match(TRAILING_ASK_RE);
+    if (!matched) break;
+    asks.unshift(matched[1].trim());
+    start -= 1;
+  }
+  const body = lines.slice(0, start).join('\n').trim();
+  if (asks.length < 2 || !body) return { body: normalized, asks: [] };
+  return { body, asks };
+}
+
+function prepareInlineParts(block: string): Array<{ type: 'text'; value: string } | { type: 'blank'; hint: string; lead: string }> {
+  const parts: Array<{ type: 'text'; value: string } | { type: 'blank'; hint: string; lead: string }> = splitStemBlanks(block).map(
+    (part) => (part.type === 'text' ? { type: 'text', value: part.value } : { type: 'blank', hint: '', lead: '' }),
+  );
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part.type !== 'blank') continue;
+    const prev = parts[i - 1];
+    if (prev?.type === 'text') {
+      const kept = prev.value.match(/^([\s\S]*?)([^\s\n]+[ \t]*)$/);
+      if (kept?.[2]) {
+        prev.value = kept[1];
+        part.lead = kept[2];
+      }
+    }
+    const next = parts[i + 1];
+    if (next?.type !== 'text') continue;
+    const tail = splitBlankTail(next.value);
+    part.hint = tail.hint;
+    next.value = tail.rest;
+  }
+  return parts;
+}
+
+function passageBlocks(text: string): string[] {
+  return text
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+}
+
+const BLANK_MARK_RE = /_{3,}(?:\s*[（(](\d+)[）)])?/g;
+const BLANK_TAIL_RE = /^\s*[（(]\s*\d+\s*[）)](?:\s*[（(]\s*([^）)]+?)\s*[）)])?/;
+
+function splitBlankTail(text: string): { hint: string; rest: string } {
+  const matched = text.match(BLANK_TAIL_RE);
+  if (!matched) return { hint: '', rest: text };
+  return { hint: (matched[1] || '').trim(), rest: text.slice(matched[0].length) };
+}
+
+function BlankMark({ n, value, children, wide }: { n: number; value?: string; children?: ReactNode; wide?: boolean }) {
+  const shown = (value || '').trim();
+  if (shown) {
+    return (
+      <span className="exam-slot is-filled">
+        <b>{n}</b>
+        <span className="exam-slot-value">{shown}</span>
+      </span>
+    );
+  }
+  return (
+    <span className={`exam-slot${children ? ' is-input' : ''}${wide ? ' is-wide' : ''}`}>
+      <b>{n}</b>
+      {children}
+    </span>
+  );
+}
+
+function passageWithMarks(text: string, startAt: number, fills?: string[], wide?: boolean): { nodes: ReactNode[]; next: number } {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  let auto = startAt;
+  for (const match of text.matchAll(BLANK_MARK_RE)) {
+    const start = match.index ?? 0;
+    const n = match[1] ? Number(match[1]) : auto;
+    auto = Math.max(auto, n) + 1;
+    const chunk = text.slice(last, start);
+    const kept = chunk.match(/^([\s\S]*?)([^\s\n]+[ \t]*)$/);
+    const value = (fills?.[n - 1] || '').trim();
+    const mark = <BlankMark n={n} value={value} wide={wide} />;
+    if (kept?.[2] && !value) {
+      if (kept[1]) nodes.push(kept[1]);
+      nodes.push(<span key={key} className="exam-keep">{kept[2]}{mark}</span>);
+    } else {
+      if (chunk) nodes.push(chunk);
+      nodes.push(<span key={key}>{mark}</span>);
+    }
+    last = start + match[0].length;
+    key += 1;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  if (!nodes.length) nodes.push(text);
+  return { nodes, next: auto };
+}
+
+function ExamPassage({ text, fills, wideBlank }: { text: string; fills?: string[]; wideBlank?: boolean }) {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return null;
+  let auto = 1;
+  return (
+    <div className="exam-read">
+      {passageBlocks(normalized).map((block, index) => {
+        const built = passageWithMarks(block, auto, fills, wideBlank);
+        auto = built.next;
+        return (
+          <p key={index} className="exam-para">{built.nodes}</p>
+        );
+      })}
+    </div>
+  );
+}
+
+function splitLeadingBank(stem: string): { bank: string[]; passage: string } | null {
+  const lines = stem.split('\n');
+  const bank: string[] = [];
+  let index = 0;
+  while (index < lines.length && /^\s*[A-Z]\.\s+\S/.test(lines[index])) {
+    bank.push(lines[index].trim());
+    index += 1;
+  }
+  while (index < lines.length && !lines[index].trim()) index += 1;
+  const passage = lines.slice(index).join('\n').trim();
+  if (bank.length < 3 || !passage) return null;
+  return { bank, passage };
+}
+
 interface DisplayOption {
   label: string;
   value: string;
   key: string;
+}
+
+const EXAM_FONT_SCALES = [0.9, 1, 1.15, 1.3, 1.45];
+const EXAM_FONT_STORAGE_KEY = 'wq_exam_font_scale';
+const COMPACT_EXAM_QUERY = '(max-width: 767px)';
+
+function useCompactExam() {
+  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_EXAM_QUERY).matches);
+  useEffect(() => {
+    const media = window.matchMedia(COMPACT_EXAM_QUERY);
+    const onChange = () => setCompact(media.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  return compact;
+}
+
+const COMPACT_FLOAT_ORIGIN = { x: 12, y: 64 };
+
+function clampFloat(x: number, y: number, width: number, height: number) {
+  const minY = 60;
+  const maxX = Math.max(8, window.innerWidth - Math.min(width, window.innerWidth - 16) - 8);
+  const maxY = Math.max(minY, window.innerHeight - Math.min(height, window.innerHeight - minY - 12) - 12);
+  return {
+    x: Math.min(maxX, Math.max(8, x)),
+    y: Math.min(maxY, Math.max(minY, y)),
+  };
+}
+
+function QuestionGridIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="3.5" y="3.5" width="6.4" height="6.4" rx="1.7" />
+      <rect x="14.1" y="3.5" width="6.4" height="6.4" rx="1.7" />
+      <rect x="3.5" y="14.1" width="6.4" height="6.4" rx="1.7" />
+      <rect x="14.1" y="14.1" width="6.4" height="6.4" rx="1.7" />
+    </svg>
+  );
+}
+
+function ExamDock({
+  compact,
+  open,
+  onOpenChange,
+  stageRef,
+  pauseCollapseRef,
+  title,
+  icon,
+  children,
+}: {
+  compact: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  stageRef: RefObject<HTMLElement | null>;
+  pauseCollapseRef: RefObject<boolean>;
+  title: string;
+  icon: ReactNode;
+  children?: ReactNode;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dragged = useRef(false);
+  const [spot, setSpot] = useState(COMPACT_FLOAT_ORIGIN);
+
+  useEffect(() => {
+    if (!compact) return;
+    const anchor = rootRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    setSpot((prev) => {
+      const next = clampFloat(prev.x, prev.y, rect.width, rect.height);
+      return next.x === prev.x && next.y === prev.y ? prev : next;
+    });
+  }, [compact, open]);
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!compact || event.button !== 0) return;
+    const target = event.target;
+    if (!(target instanceof Element) || !target.closest('.exam-float-toggle, .exam-float-title')) return;
+    const anchor = rootRef.current;
+    if (!anchor) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const originX = spot.x;
+    const originY = spot.y;
+    const pointerId = event.pointerId;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (Math.hypot(dx, dy) <= 5) return;
+      dragged.current = true;
+      const rect = anchor.getBoundingClientRect();
+      setSpot(clampFloat(originX + dx, originY + dy, rect.width, rect.height));
+    };
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      window.setTimeout(() => {
+        dragged.current = false;
+      }, 0);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
+
+  useEffect(() => {
+    if (!compact || !open) return;
+    const stage = stageRef.current;
+    const root = rootRef.current;
+    if (!stage) return;
+    let startX = 0;
+    let startY = 0;
+    const inside = (target: EventTarget | null) => target instanceof Node && !!root?.contains(target);
+    const close = () => {
+      if (pauseCollapseRef.current) return;
+      onOpenChange(false);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (inside(event.target)) return;
+      if (Math.abs(event.deltaY) < 2 && Math.abs(event.deltaX) < 2) return;
+      close();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      startX = event.touches[0]?.clientX ?? 0;
+      startY = event.touches[0]?.clientY ?? 0;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (inside(event.target)) return;
+      const x = event.touches[0]?.clientX ?? startX;
+      const y = event.touches[0]?.clientY ?? startY;
+      if (Math.hypot(x - startX, y - startY) > 12) close();
+    };
+    stage.addEventListener('wheel', onWheel, { passive: true });
+    stage.addEventListener('touchstart', onTouchStart, { passive: true });
+    stage.addEventListener('touchmove', onTouchMove, { passive: true });
+    return () => {
+      stage.removeEventListener('wheel', onWheel);
+      stage.removeEventListener('touchstart', onTouchStart);
+      stage.removeEventListener('touchmove', onTouchMove);
+    };
+  }, [compact, open, onOpenChange, pauseCollapseRef, stageRef]);
+
+  return (
+    <div
+      ref={rootRef}
+      className={compact ? 'exam-float-anchor' : 'exam-dock'}
+      style={compact ? { left: spot.x, top: spot.y } : undefined}
+      onPointerDown={onPointerDown}
+    >
+      {compact ? (
+        <button
+          type="button"
+          className={`exam-float-toggle is-icon${open ? ' is-open' : ''}`}
+          aria-expanded={open}
+          aria-label={open ? `收起${title}` : `展开${title}`}
+          onClick={() => {
+            if (dragged.current) return;
+            onOpenChange(!open);
+          }}
+        >
+          {icon}
+        </button>
+      ) : null}
+      {!compact || open ? <div className="exam-float">{children}</div> : null}
+    </div>
+  );
 }
 
 type ExamPhase = 'start' | 'exam' | 'result';
@@ -61,6 +369,18 @@ function getOptionValue(optionText: string): string {
   const text = optionText.trim();
   const matched = text.match(/^[A-Za-z0-9]{1,3}[\.\):、\s]+(.+)$/);
   return matched ? matched[1].trim() : text;
+}
+
+const COMPACT_CHOICE_MAX_CHARS = 22;
+const COMPACT_CHOICE_MAX_WORDS = 3;
+
+function isCompactChoiceGroup(labels: string[]): boolean {
+  return labels.length > 0 && labels.every((label) => {
+    const text = label.trim();
+    if (!text) return false;
+    const words = text.split(/\s+/).length;
+    return text.length <= COMPACT_CHOICE_MAX_CHARS && words <= COMPACT_CHOICE_MAX_WORDS;
+  });
 }
 
 function makeShuffledOptions(options: string[]): DisplayOption[] {
@@ -136,6 +456,12 @@ function buildAnswerPayloadForQuestion(
   return { payload };
 }
 
+function clearedAnswerPayload(q: LearnerQuestion): AnswerItem[] {
+  if (q.fill_slots?.length) return q.fill_slots.map(() => null);
+  if (isGroupedChoiceOptions(q.options)) return q.options.map(() => null);
+  return [null];
+}
+
 function draftFromSaved(q: LearnerQuestion): DraftValue | undefined {
   const saved = q.user_answer;
   if (!saved?.length) return undefined;
@@ -175,6 +501,14 @@ export default function LearnerAssignmentsPage({
   const [answerMap, setAnswerMap] = useState<Record<number, DraftValue>>({});
   const [phase, setPhase] = useState<ExamPhase>('start');
   const [cursor, setCursor] = useState(0);
+  const [fontStep, setFontStep] = useState(() => {
+    const saved = Number(window.localStorage.getItem(EXAM_FONT_STORAGE_KEY));
+    const index = EXAM_FONT_SCALES.indexOf(saved);
+    return index >= 0 ? index : 1;
+  });
+  const compactExam = useCompactExam();
+  const [toolsOpen, setToolsOpen] = useState(true);
+  const pauseDockCollapse = useRef(false);
   const [opening, setOpening] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -184,8 +518,33 @@ export default function LearnerAssignmentsPage({
   const answerMapRef = useRef(answerMap);
   const currentRef = useRef(current);
   const saveTimers = useRef<Record<number, number>>({});
+  const stageRef = useRef<HTMLElement>(null);
   answerMapRef.current = answerMap;
   currentRef.current = current;
+
+  useEffect(() => {
+    window.localStorage.setItem(EXAM_FONT_STORAGE_KEY, String(EXAM_FONT_SCALES[fontStep]));
+  }, [fontStep]);
+
+  useEffect(() => {
+    if (!compactExam) return;
+    pauseDockCollapse.current = true;
+    setToolsOpen(true);
+    const timer = window.setTimeout(() => {
+      pauseDockCollapse.current = false;
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [compactExam]);
+
+  useEffect(() => {
+    if (phase !== 'exam') return;
+    pauseDockCollapse.current = true;
+    stageRef.current?.scrollTo(0, 0);
+    const timer = window.setTimeout(() => {
+      pauseDockCollapse.current = false;
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [cursor, phase]);
 
   async function loadList() {
     setLoading(true);
@@ -212,7 +571,18 @@ export default function LearnerAssignmentsPage({
     const flat: Record<number, DisplayOption[]> = {};
     const grouped: Record<number, DisplayOption[][]> = {};
     for (const q of sortedQuestions) {
-      if (isFlatChoiceOptions(q.options)) {
+      const profile = zhongkaoProfile(q.question_type_name);
+      if (profile?.answerMode === "shared") {
+        const bank = isFlatChoiceOptions(q.options)
+          ? q.options
+          : isGroupedChoiceOptions(q.options)
+            ? q.options.flat()
+            : [];
+        flat[q.wrong_question_id] = makeShuffledOptions(bank);
+      } else if (profile?.answerMode === "blank") {
+        const parsed = splitLeadingBank(q.stem);
+        if (parsed) flat[q.wrong_question_id] = makeShuffledOptions(parsed.bank);
+      } else if (isFlatChoiceOptions(q.options)) {
         flat[q.wrong_question_id] = makeShuffledOptions(q.options);
       } else if (isGroupedChoiceOptions(q.options)) {
         grouped[q.wrong_question_id] = q.options.map((group) => makeShuffledOptions(group));
@@ -238,10 +608,11 @@ export default function LearnerAssignmentsPage({
     if (!assignment) return;
     const q = assignment.questions.find((item) => item.wrong_question_id === wrongQuestionId);
     const built = buildAnswerPayloadForQuestion(q, answerMapRef.current[wrongQuestionId]);
-    if (built.error || !built.payload) return;
+    if (built.error) return;
+    const payload = built.payload ?? clearedAnswerPayload(q);
     setSaving(true);
     try {
-      await saveMyAnswer(assignment.assignment_id, wrongQuestionId, built.payload);
+      await saveMyAnswer(assignment.assignment_id, wrongQuestionId, payload);
       setSavedTick(Date.now());
     } catch {
       // 交卷时会再保存一次
@@ -363,10 +734,12 @@ export default function LearnerAssignmentsPage({
             message.warning(built.error);
             return;
           }
-          if (built.payload) {
+          const draft = answerMapRef.current[q.wrong_question_id];
+          const payload = built.payload ?? (draft !== undefined ? clearedAnswerPayload(q) : null);
+          if (payload) {
             pendingAnswers.push({
               wrongQuestionId: q.wrong_question_id,
-              payload: built.payload,
+              payload,
             });
           }
         }
@@ -432,14 +805,23 @@ export default function LearnerAssignmentsPage({
         event.preventDefault();
         setCursor((prev) => Math.max(prev - 1, 0));
       }
-      if (!active || !isFlatChoiceOptions(active.options) || active.multiple) return;
+      if (
+        !active ||
+        !isFlatChoiceOptions(active.options) ||
+        active.multiple ||
+        zhongkaoProfile(active.question_type_name)?.answerMode === "shared"
+      ) {
+        return;
+      }
       const options = shuffledOptionMap.flat[active.wrong_question_id] || [];
       const idxFromDigit = Number(event.key) - 1;
       const idxFromLetter = event.key.toUpperCase().charCodeAt(0) - 65;
       const idx = event.key >= '1' && event.key <= '9' ? idxFromDigit : idxFromLetter;
       if (idx >= 0 && idx < options.length) {
         event.preventDefault();
-        setDraft(active.wrong_question_id, options[idx].value);
+        const picked = options[idx].value;
+        const current = answerMapRef.current[active.wrong_question_id];
+        setDraft(active.wrong_question_id, current === picked ? '' : picked);
       }
     }
     window.addEventListener('keydown', onKey);
@@ -452,9 +834,10 @@ export default function LearnerAssignmentsPage({
     selected: string | undefined,
     onPick: (value: string) => void,
     multiple = false,
+    compact = false,
   ) {
     return (
-      <div className="exam-choices" role={multiple ? 'group' : 'radiogroup'}>
+      <div className={`exam-choices${compact ? ' is-compact' : ''}`} role={multiple ? 'group' : 'radiogroup'}>
         {options.map((option) => {
           const checked = multiple
             ? Array.isArray(answerMap[q.wrong_question_id]) &&
@@ -465,7 +848,7 @@ export default function LearnerAssignmentsPage({
               key={`${q.wrong_question_id}-${option.key}-${option.value}`}
               type="button"
               className={`exam-choice${checked ? ' is-selected' : ''}`}
-              onClick={() => onPick(option.value)}
+              onClick={() => onPick(!multiple && checked ? '' : option.value)}
             >
               <span className="exam-choice-key">{option.key}</span>
               <span className="exam-choice-text">{option.label}</span>
@@ -476,42 +859,119 @@ export default function LearnerAssignmentsPage({
     );
   }
 
+  function renderSharedPicker(
+    q: LearnerQuestion,
+    passage: string,
+    options: DisplayOption[],
+    count: number,
+    hint: string,
+  ) {
+    const draft = getFillDraft(q.wrong_question_id, count);
+    const writeSlot = (slotIndex: number, value: string) => {
+      const next = getFillDraft(q.wrong_question_id, count);
+      next[slotIndex] = value;
+      setDraft(q.wrong_question_id, next);
+    };
+    const readable = splitTrailingAsks(passage);
+    return (
+      <>
+        <ExamPassage text={readable.body} fills={draft} />
+        <section className="exam-answer">
+      <div className="exam-fills">
+        <p className="exam-hint">{hint}</p>
+        <ol className="exam-bank">
+          {options.map((option) => (
+            <li key={`${q.wrong_question_id}-bank-${option.key}`}>
+              <b>{option.key}</b>
+              <span>{option.label}</span>
+            </li>
+          ))}
+        </ol>
+        <div className="exam-shared-slots">
+          {Array.from({ length: count }, (_, slotIndex) => {
+            const picked = options.find((option) => option.value === draft[slotIndex]);
+            return (
+              <div key={`${q.wrong_question_id}-shared-${slotIndex}`} className="exam-shared-slot">
+                <span className="exam-blank-no">{slotIndex + 1}</span>
+                <div>
+                  <div className="exam-letters" role="radiogroup" aria-label={`第 ${slotIndex + 1} 空`}>
+                    {options.map((option) => {
+                      const checked = draft[slotIndex] === option.value;
+                      const usedElsewhere = draft.some((value, index) => index !== slotIndex && value === option.value);
+                      return (
+                        <button
+                          key={`${q.wrong_question_id}-${slotIndex}-${option.key}`}
+                          type="button"
+                          className={`exam-letter${checked ? ' is-selected' : ''}${usedElsewhere ? ' is-used' : ''}`}
+                          aria-pressed={checked}
+                          onClick={() => writeSlot(slotIndex, checked ? '' : option.value)}
+                        >
+                          {option.key}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {picked ? <p className="exam-shared-picked">{picked.label}</p> : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+        </section>
+      </>
+    );
+  }
+
   function renderQuestion(q: LearnerQuestion) {
     const zhongkao = zhongkaoProfile(q.question_type_name);
-    if (zhongkao && (zhongkao.answerMode === "short" || zhongkao.answerMode === "word")) {
+    if (zhongkao?.answerMode === "shared") {
       const count = q.fill_slots?.length || 1;
+      const options = shuffledOptionMap.flat[q.wrong_question_id] || [];
+      return renderSharedPicker(q, q.stem, options, count, zhongkao.examHint);
+    }
+    if (zhongkao?.answerMode === "blank") {
+      const options = shuffledOptionMap.flat[q.wrong_question_id];
+      const parsed = splitLeadingBank(q.stem);
+      const count = q.fill_slots?.length || 0;
+      if (options?.length && parsed && count > 0) {
+        return renderSharedPicker(q, parsed.passage, options, count, zhongkao.examHint);
+      }
+    }
+    if (zhongkao && (zhongkao.answerMode === "short" || zhongkao.answerMode === "mixed")) {
+      const count = q.fill_slots?.length || (zhongkao.trailingWriting ? 2 : 1);
       const draft = getFillDraft(q.wrong_question_id, count);
       const writeSlot = (slotIndex: number, value: string) => {
         const next = getFillDraft(q.wrong_question_id, count);
         next[slotIndex] = value;
         setDraft(q.wrong_question_id, next);
       };
+      const readable = splitTrailingAsks(q.stem);
       return (
+        <>
+          <ExamPassage text={readable.body} fills={draft} wideBlank={zhongkao.answerMode === 'short'} />
+          <section className="exam-answer">
         <div className="exam-fills">
-          <p className="exam-stem">{q.stem}</p>
-          <p className="exam-hint">
-            {zhongkao.examHint}共 {count} {zhongkao.unitLabel}。
-          </p>
-          {Array.from({ length: count }, (_, slotIndex) => (
-            <label key={`${q.wrong_question_id}-zk-${slotIndex}`} className="exam-fill">
-              <span>{zhongkao.answerMode === "word" ? "变形后的词" : `第 ${slotIndex + 1} 题`}</span>
-              {zhongkao.answerMode === "word" ? (
-                <Input
-                  placeholder={zhongkao.slotPlaceholder}
-                  value={draft[slotIndex] || ""}
-                  onChange={(e) => writeSlot(slotIndex, e.target.value)}
-                />
-              ) : (
+          <p className="exam-hint">{zhongkao.examHint}</p>
+          {Array.from({ length: count }, (_, slotIndex) => {
+            const writing = zhongkao.trailingWriting && slotIndex === count - 1;
+            const ask = readable.asks[slotIndex];
+            const label = ask || (writing ? "微写作" : `第 ${slotIndex + 1} ${zhongkao.unitLabel}`);
+            return (
+              <label key={`${q.wrong_question_id}-zk-${slotIndex}`} className={`exam-fill${writing ? ' is-write' : ''}`}>
+                <span>{label}</span>
                 <Input.TextArea
-                  rows={3}
-                  placeholder={zhongkao.slotPlaceholder}
+                  rows={writing ? 5 : 2}
+                  placeholder={writing ? "约 30 词" : zhongkao.examPlaceholder || "写下你的答案"}
                   value={draft[slotIndex] || ""}
                   onChange={(e) => writeSlot(slotIndex, e.target.value)}
                 />
-              )}
-            </label>
-          ))}
+              </label>
+            );
+          })}
         </div>
+          </section>
+        </>
       );
     }
     if (isFlatChoiceOptions(q.options)) {
@@ -522,6 +982,8 @@ export default function LearnerAssignmentsPage({
           : [];
         return (
           <>
+            <ExamPassage text={q.stem} />
+            <section className="exam-answer">
             <p className="exam-hint">本题可多选</p>
             {renderChoices(
               q,
@@ -535,15 +997,23 @@ export default function LearnerAssignmentsPage({
               },
               true,
             )}
+            </section>
           </>
         );
       }
       const currentAnswer = answerMap[q.wrong_question_id];
-      return renderChoices(
-        q,
-        options,
-        typeof currentAnswer === 'string' ? currentAnswer : undefined,
-        (value) => setDraft(q.wrong_question_id, value),
+      return (
+        <>
+          <ExamPassage text={q.stem} />
+          <section className="exam-answer">
+            {renderChoices(
+              q,
+              options,
+              typeof currentAnswer === 'string' ? currentAnswer : undefined,
+              (value) => setDraft(q.wrong_question_id, value),
+            )}
+          </section>
+        </>
       );
     }
     if (isGroupedChoiceOptions(q.options)) {
@@ -551,19 +1021,39 @@ export default function LearnerAssignmentsPage({
       const currentGroupAnswers = Array.isArray(answerMap[q.wrong_question_id])
         ? (answerMap[q.wrong_question_id] as string[])
         : [];
+      const readable = splitTrailingAsks(q.stem);
       return (
-        <div className="exam-subqs">
-          {groups.map((group, idx) => (
-            <div key={`${q.wrong_question_id}-${idx}`} className="exam-subq">
-              <div className="exam-kicker">第 {idx + 1} 小题</div>
-              {renderChoices(q, group, currentGroupAnswers[idx], (value) => {
-                const next = [...currentGroupAnswers];
-                next[idx] = value;
-                setDraft(q.wrong_question_id, next);
+        <>
+          <ExamPassage text={readable.body} fills={currentGroupAnswers} />
+          <section className="exam-answer">
+            {zhongkao?.examHint ? <p className="exam-hint">{zhongkao.examHint}</p> : null}
+            <div className="exam-subqs">
+              {groups.map((group, idx) => {
+                const compact = isCompactChoiceGroup(group.map((option) => option.label));
+                return (
+                  <div key={`${q.wrong_question_id}-${idx}`} className="exam-subq is-inline">
+                    <div className="exam-blank-no">{idx + 1}</div>
+                    <div className="exam-subq-body">
+                      {readable.asks[idx] ? <p className="exam-ask">{readable.asks[idx]}</p> : null}
+                      {renderChoices(
+                        q,
+                        group,
+                        currentGroupAnswers[idx],
+                        (value) => {
+                          const next = [...currentGroupAnswers];
+                          next[idx] = value;
+                          setDraft(q.wrong_question_id, next);
+                        },
+                        false,
+                        compact,
+                      )}
+                    </div>
+                  </div>
+                );
               })}
             </div>
-          ))}
-        </div>
+          </section>
+        </>
       );
     }
     if (q.slot_kinds?.length || (q.fill_slots?.length && isTaskReadingType(q.question_type_name))) {
@@ -577,16 +1067,19 @@ export default function LearnerAssignmentsPage({
         setDraft(q.wrong_question_id, next);
       };
       const writingCount = kinds.filter((kind) => kind === 'writing').length;
+      const readable = splitTrailingAsks(q.stem);
       return (
+        <>
+          <ExamPassage text={readable.body} />
+          <section className="exam-answer">
         <div className="exam-fills">
-          <p className="exam-stem exam-stem-fill">{q.stem}</p>
           <p className="exam-hint">
             Task 1 按问作答；Task 2 续写不必与范文一字不差，写满要求即可。共 {kinds.length} 小题
             {writingCount ? `，其中 ${writingCount} 题为续写` : ''}。
           </p>
           {kinds.map((kind, slotIndex) => {
             const writing = kind === 'writing';
-            const label = writing ? `续写 · 第 ${slotIndex + 1} 题` : `第 ${slotIndex + 1} 题`;
+            const label = readable.asks[slotIndex] || (writing ? `续写 · 第 ${slotIndex + 1} 题` : `第 ${slotIndex + 1} 题`);
             return (
               <label key={`${q.wrong_question_id}-task-${slotIndex}`} className={`exam-fill${writing ? ' is-write' : ''}`}>
                 <span>{label}</span>
@@ -609,12 +1102,16 @@ export default function LearnerAssignmentsPage({
             );
           })}
         </div>
+          </section>
+        </>
       );
     }
     if (q.fill_slots && q.fill_slots.length) {
       const slots = q.fill_slots;
       const fillable = slots.map((need, idx) => (need ? idx : -1)).filter((idx) => idx >= 0);
-      const parts = splitStemBlanks(q.stem);
+      const bank = zhongkao?.answerMode === 'blank' ? splitLeadingBank(q.stem) : null;
+      const source = bank?.passage ?? q.stem;
+      const parts = splitStemBlanks(source);
       const hasMarkers = parts.some((part) => part.type === 'blank');
       const markerCount = parts.filter((part) => part.type === 'blank').length;
       const inlineCount = hasMarkers ? Math.min(markerCount, fillable.length) : 0;
@@ -626,61 +1123,92 @@ export default function LearnerAssignmentsPage({
         setDraft(q.wrong_question_id, next);
       };
       let markerCursor = 0;
+      const blocks = passageBlocks(source);
       return (
-        <div className="exam-fills">
-          {hasMarkers ? (
-            <p className="exam-stem exam-stem-fill">
-              {parts.map((part, i) => {
-                if (part.type === 'text') {
-                  return <span key={`t-${i}`}>{part.value}</span>;
-                }
-                const slotIndex = fillable[markerCursor++];
-                if (slotIndex == null) {
-                  return <span key={`b-${i}`}>____</span>;
-                }
-                return (
-                  <input
-                    key={`b-${i}`}
-                    className="exam-inline-blank"
-                    value={draft[slotIndex] || ''}
-                    onChange={(e) => writeSlot(slotIndex, e.target.value)}
-                    aria-label={`第 ${fillable.indexOf(slotIndex) + 1} 空`}
-                    autoComplete="off"
-                  />
-                );
-              })}
-            </p>
-          ) : (
-            <p className="exam-stem">{q.stem}</p>
-          )}
+        <>
           <p className="exam-hint">
             {zhongkao
-              ? `${zhongkao.examHint}共 ${fillable.length} ${zhongkao.unitLabel}，按${zhongkao.unitLabel}计分。`
-              : `每个空单独填写，不会的可以留空。共 ${fillable.length} 个空，按空计分。`}
+              ? `${zhongkao.examHint}共 ${fillable.length} ${zhongkao.unitLabel}。`
+              : `每个空单独填写，不会的可以留空。共 ${fillable.length} 个空。`}
           </p>
-          {extraSlots.map((slotIndex) => (
-            <label key={`extra-${slotIndex}`} className="exam-fill">
-              <span>第 {fillable.indexOf(slotIndex) + 1} 空</span>
-              <Input
-                placeholder="写下答案"
-                value={draft[slotIndex] || ''}
-                onChange={(e) => writeSlot(slotIndex, e.target.value)}
-              />
-            </label>
-          ))}
-        </div>
+          {bank ? (
+            <div className="exam-wordbank">
+              {bank.bank.map((item) => (
+                <span key={item}>{item}</span>
+              ))}
+            </div>
+          ) : null}
+          {hasMarkers ? (
+            <div className="exam-read">
+              {blocks.map((block, blockIndex) => (
+                <p key={blockIndex} className="exam-para">
+                  {prepareInlineParts(block).map((part, i) => {
+                    if (part.type === 'text') {
+                      return <span key={`t-${blockIndex}-${i}`}>{part.value}</span>;
+                    }
+                    const slotIndex = fillable[markerCursor++];
+                    if (slotIndex == null) {
+                      return <BlankMark key={`b-${blockIndex}-${i}`} n={i + 1} />;
+                    }
+                    const n = fillable.indexOf(slotIndex) + 1;
+                    const field = (
+                      <BlankMark n={n}>
+                        <input
+                          className="exam-slot-input"
+                          value={draft[slotIndex] || ''}
+                          placeholder={part.hint || '填写'}
+                          onChange={(e) => writeSlot(slotIndex, e.target.value)}
+                          aria-label={`第 ${n} 空`}
+                          autoComplete="off"
+                        />
+                      </BlankMark>
+                    );
+                    return (
+                      <span key={`b-${blockIndex}-${i}`} className={part.lead ? 'exam-keep' : undefined}>
+                        {part.lead}{field}
+                      </span>
+                    );
+                  })}
+                </p>
+              ))}
+            </div>
+          ) : (
+            <ExamPassage text={source} />
+          )}
+          {extraSlots.length ? (
+            <section className="exam-answer">
+              <div className="exam-fills">
+                {extraSlots.map((slotIndex) => (
+                  <label key={`extra-${slotIndex}`} className="exam-fill">
+                    <span>第 {fillable.indexOf(slotIndex) + 1} 空</span>
+                    <Input
+                      placeholder="写下答案"
+                      value={draft[slotIndex] || ''}
+                      onChange={(e) => writeSlot(slotIndex, e.target.value)}
+                    />
+                  </label>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </>
       );
     }
     const openAnswer = answerMap[q.wrong_question_id];
     return (
-      <div className="exam-fills">
-        <p className="exam-hint">写下这题的答案，不会可以留空。</p>
-        <Input
-          placeholder="写下答案"
-          value={typeof openAnswer === 'string' ? openAnswer : ''}
-          onChange={(e) => setDraft(q.wrong_question_id, e.target.value)}
-        />
-      </div>
+      <>
+        <ExamPassage text={q.stem} />
+        <section className="exam-answer">
+          <div className="exam-fills">
+            <p className="exam-hint">写下这题的答案，不会可以留空。</p>
+            <Input
+              placeholder="写下答案"
+              value={typeof openAnswer === 'string' ? openAnswer : ''}
+              onChange={(e) => setDraft(q.wrong_question_id, e.target.value)}
+            />
+          </div>
+        </section>
+      </>
     );
   }
 
@@ -806,29 +1334,62 @@ export default function LearnerAssignmentsPage({
 
           {phase === 'exam' && active ? (
             <div className="exam-body">
-              <aside className="exam-nav" aria-label="题目导航">
-                <div className="exam-nav-label">
-                  {answeredCount} / {sortedQuestions.length}
-                </div>
-                <div className="exam-nav-grid">
-                  {sortedQuestions.map((q, idx) => (
+              <ExamDock
+                title="题目"
+                icon={<QuestionGridIcon />}
+                compact={compactExam}
+                open={toolsOpen}
+                onOpenChange={setToolsOpen}
+                stageRef={stageRef}
+                pauseCollapseRef={pauseDockCollapse}
+              >
+                <section className="exam-float-section">
+                  <div className="exam-float-title">字号</div>
+                  <div className="exam-font-size">
                     <button
-                      key={q.wrong_question_id}
                       type="button"
-                      className={`exam-nav-dot${idx === cursor ? ' is-current' : ''}${isAnswered(q) ? ' is-done' : ''}`}
-                      onClick={() => setCursor(idx)}
+                      aria-label="缩小字号"
+                      disabled={fontStep <= 0}
+                      onClick={() => setFontStep((step) => Math.max(0, step - 1))}
                     >
-                      {idx + 1}
+                      A−
                     </button>
-                  ))}
-                </div>
-              </aside>
-              <section className="exam-stage">
-                <div className="exam-paper">
+                    <button
+                      type="button"
+                      aria-label="放大字号"
+                      disabled={fontStep >= EXAM_FONT_SCALES.length - 1}
+                      onClick={() => setFontStep((step) => Math.min(EXAM_FONT_SCALES.length - 1, step + 1))}
+                    >
+                      A+
+                    </button>
+                  </div>
+                </section>
+                <section className="exam-float-section">
+                  <div className="exam-float-title">
+                    题号
+                    <span>
+                      {answeredCount} / {sortedQuestions.length}
+                    </span>
+                  </div>
+                  <div className="exam-nav-grid">
+                    {sortedQuestions.map((q, idx) => (
+                      <button
+                        key={q.wrong_question_id}
+                        type="button"
+                        className={`exam-nav-dot${idx === cursor ? ' is-current' : ''}${isAnswered(q) ? ' is-done' : ''}`}
+                        onClick={() => setCursor(idx)}
+                      >
+                        {idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              </ExamDock>
+              <section className="exam-stage" ref={stageRef}>
+                <div className="exam-paper" style={{ '--exam-scale': String(EXAM_FONT_SCALES[fontStep]) } as CSSProperties}>
                   <div className="exam-kicker">
                     第 {cursor + 1} 题 · {kindLabel(active)}
                   </div>
-                  {active.fill_slots?.length ? null : <p className="exam-stem">{active.stem}</p>}
                   {renderQuestion(active)}
                 </div>
               </section>
@@ -890,7 +1451,9 @@ export default function LearnerAssignmentsPage({
                                 if (writing) {
                                   return (
                                     <div key={slotIdx} className={`exam-write-review${ok ? ' is-ok' : ' is-bad'}`}>
-                                      <strong>续写 · 第 {slotIdx + 1} 题 · {ok ? '已写' : '未写'}</strong>
+                                      <strong>
+                                        {zhongkao?.trailingWriting ? '微写作' : `续写 · 第 ${slotIdx + 1} 题`} · {ok ? '已写' : '未写'}
+                                      </strong>
                                       <p>{userText}</p>
                                       {stdText !== '空' ? (
                                         <p className="exam-result-std">参考 {stdText}</p>

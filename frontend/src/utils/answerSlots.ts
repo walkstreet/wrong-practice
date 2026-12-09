@@ -29,7 +29,8 @@ function isGroupedOptions(options?: OptionItem[] | null): options is string[][] 
 }
 
 export function hidesOptionsField(typeName?: string | null): boolean {
-  if (zhongkaoProfile(typeName)) return true;
+  const zhongkao = zhongkaoProfile(typeName);
+  if (zhongkao) return !zhongkao.storesOptions;
   return /任务型|语法填空|短文改错|单词拼写|句型转换|完成句子|翻译|书面表达/.test(typeName || "");
 }
 
@@ -125,6 +126,38 @@ export function buildAnswerLayout(params: {
   const answers = params.answers || [];
   const options = params.options || [];
   const zhongkao = zhongkaoProfile(name);
+
+  if (zhongkao?.answerMode === "choice") {
+    const count = isGroupedOptions(options) ? options.length : Math.max(answers.length, 1);
+    return {
+      extra: zhongkao.answerExtra,
+      hideOptions: false,
+      allowAdd: !isGroupedOptions(options),
+      addLabel: zhongkao.addLabel,
+      slots: Array.from({ length: count }, (_, index) => ({
+        kind: "choice" as const,
+        label: `第 ${index + 1} ${zhongkao.unitLabel}`,
+        rows: 1,
+        placeholder: zhongkao.slotPlaceholder,
+      })),
+    };
+  }
+
+  if (zhongkao?.answerMode === "shared") {
+    const count = zhongkaoSlotCount(zhongkao, params.stem, answers);
+    return {
+      extra: zhongkao.answerExtra,
+      hideOptions: false,
+      allowAdd: true,
+      addLabel: zhongkao.addLabel,
+      slots: Array.from({ length: count }, (_, index) => ({
+        kind: "choice" as const,
+        label: `第 ${index + 1} 空`,
+        rows: 1,
+        placeholder: zhongkao.slotPlaceholder,
+      })),
+    };
+  }
 
   if (zhongkao) {
     const count = zhongkaoSlotCount(zhongkao, params.stem, answers);

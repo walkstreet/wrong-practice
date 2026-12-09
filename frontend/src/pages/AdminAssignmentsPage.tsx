@@ -72,7 +72,7 @@ import { assignmentStatusLabel, userAssignmentStatusLabel } from "../utils/label
 import { answersHaveContent, buildAnswerLayout, compactAnswers, hidesOptionsField, previewAnswerSummary } from "../utils/answerSlots";
 import { linesToOptions, listToLines } from "../utils/optionLines";
 import { buildQuestionTypeSelectOptions, isTaskReadingType } from "../utils/questionTypes";
-import { zhongkaoProfile } from "../utils/zhongkaoTypes";
+import { zhongkaoClearsOptions, zhongkaoProfile } from "../utils/zhongkaoTypes";
 import { userLabel, userOptionLabel } from "../utils/userLabel";
 
 const FILTER_THEME = {
@@ -1045,7 +1045,7 @@ export default function AdminAssignmentsPage({
                                   onChange={(value) =>
                                     updateAiItem(item.local_id, {
                                       question_type_id: value,
-                                      ...(zhongkaoProfile(typeMap.get(value)) ? { options: [] } : {}),
+                                      ...(zhongkaoClearsOptions(typeMap.get(value)) ? { options: [] } : {}),
                                     })
                                   }
                                 />

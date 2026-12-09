@@ -21,11 +21,11 @@ SYSTEM_PROMPT = """你是一位资深英语教师，擅长句法分析与错题�
    - summary 必须点明本题考点（时态、从句、非谓语等）。
    - 只突出与考点相关的结构，不要把每个虚词都当成教学重点。
    - 若题干含 2～3 个相关短句，可返回多句。
-2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写 / 新中考选词填空 / 新中考词性转换 / 新中考首字母填空 / 新中考回答问题**：不要做句子成分分析。
+2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写 / 新中考语篇语法选择 / 新中考选词填空 / 新中考词性转换 / 新中考句式表达 / 新中考非连续性文本 / 新中考六选五 / 新中考回答问题**：不要做句子成分分析。
    - sentence_analyses 返回空数组，不要写 sentence_analysis。
    - 把精力放在 solving_analysis：结合语境讲清为什么选这个答案。
    - 任务型阅读：按小题讲解 Task 1 简答依据；Task 2 续写给结构要点与可接受内容，不要要求唯一措辞。
-   - 新中考选词填空：按空说明词库里为什么是这个词。新中考词性转换：只讲变形后的词。新中考首字母填空：给出完整单词及词形理由。新中考回答问题：按问说明短文依据，不要写成续写。
+   - 新中考语篇语法选择、非连续性文本、六选五：按空或按小题对照选项讲依据。新中考选词填空：按空说明对应词库里为什么是这个词。新中考词性转换：按空讲括号原词如何变形。新中考句式表达：按句讲中文提示对应的句式。新中考回答问题：前几问讲短文依据，最后一问是约 30 词微写作，不要写成续写。
 3. **长文语法填空 / 改错**：可以做成分分析，但禁止把整段材料当作 target_sentence。
    - 只抽取含空格/横线/考查点的完整句子（最多 3 句）。
 4. 用户指定了分析句时：无论题型，只对指定句做成分分析。
@@ -1647,12 +1647,16 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
     - 多张图片是连续试卷页时，上一页短文与下一页 Task 必须拼进同一题。
     - 上一大题残留（完形选项、页眉页脚、背面透字）忽略；下一题号/大题（如 Exercise E、Complete the table）另开一题。
     - options 必须 []。correct_answer 按小题顺序：Task 1 每问一项（可用 | 表示多可接受答案）；最后一项是 Task 2 范文或评分要点。卷面无答案时按小题数填空字符串占位（6 小题 → ["","","","","",""]），并在 warnings 写「答案未印在卷面，请人工填写；最后一项为续写范文/要点」。
-11. **新中考题型（与常用题型分开，不要改名）**：
-    - 方框选词、词库填空：题型用「新中考选词填空」。一篇一个 item。词库写进 stem，options 必须 []，correct_answer 按空序写单词。
-    - 括号给原词、要求变形：题型用「新中考词性转换」。一题一句。options=[]，correct_answer 只写变形后的词。
-    - 语篇里给出首字母的填空：题型用「新中考首字母填空」。一篇一个 item。options=[]，correct_answer 写完整单词。
-    - Read the passage and answer the questions / 根据短文回答问题，且后面没有 Task 2 或续写：题型用「新中考回答问题」。短文和全部问题合成 1 题。options=[]，correct_answer 按问序，每问一项。不要改成「任务型阅读」或「书面表达」。
-    - 只有出现 Task 1 / Task 2 或明确续写要求时，才用「任务型阅读」。"""
+11. **新中考题型（按 2027 上海卷面，不要改名，不要用首字母填空）**：
+    - Choose the best answer / 语篇语法选择：题型用「新中考语篇语法选择」。一篇一个 item。stem 只写短文，options 按空做二维数组，correct_answer 按空序填字母。
+    - 方框选词、两组五选四：题型用「新中考选词填空」。词库和短文都写进 stem，options 必须 []，correct_answer 按空序写单词。
+    - Complete the passage with the proper forms / 语篇词性转换：题型用「新中考词性转换」。一篇一个 item，不是一句一题。括号原词留在 stem，options=[]，correct_answer 按空序只写变形后的词。
+    - Complete the sentences in the dialogue / 按中文提示补全对话：题型用「新中考句式表达」。一段对话一个 item。中文提示留在 stem，options=[]，correct_answer 按句写英文。
+    - 海报、通知、图表等多模态材料后的选择题：题型用「新中考非连续性文本」。材料和小题写进 stem，options 按小题二维数组，correct_answer 填字母。
+    - 长篇 Choose the best word for each blank：题型用「完形填空」，不要新建名称。options 按空二维数组，correct_answer 填字母。
+    - 六选五句子还原（A–F 选五个，一句多余）：题型用「新中考六选五」，不要用「七选五」。options 用一维数组，按 A 到 F 各写一项。correct_answer 按空序填字母。
+    - Read the story and answer the questions，且最后一题是约 30 词的开放写作：题型用「新中考回答问题」。短文、简答和微写作合成 1 题。options=[]，correct_answer 按问序，最后一项是微写作范文或要点。不要改成「任务型阅读」或「书面表达」。
+    - 只有出现 Task 1 / Task 2 或明确续写故事时，才用「任务型阅读」。"""
 
 
 def _build_extract_user_text(
@@ -2041,12 +2045,13 @@ def _merge_answer_lists(left: Any, right: Any) -> list[Any]:
 def _apply_task_reading_type(item: dict[str, Any], type_by_name: dict[str, int]) -> None:
     from app.services.task_reading import TASK_READING_TYPE_NAME, infer_open_slots, is_task_reading
 
-    from app.services.zhongkao_types import is_zhongkao_type
+    from app.services.zhongkao_types import clears_options, is_zhongkao_type
 
     stem = str(item.get("stem") or "")
     type_name = str(item.get("question_type_name") or "")
     if is_zhongkao_type(type_name):
-        item["options"] = []
+        if clears_options(type_name):
+            item["options"] = []
         return
     if not is_task_reading(stem, type_name):
         return
@@ -2417,10 +2422,13 @@ GENERATE_PRACTICE_SYSTEM_PROMPT = """你是资深中学英语命题教师。请�
 9. 完形/阅读/七选五：材料宜短（约 80～180 词），小题 3～5 个即可。
 10. stem 只写题干/材料/问题，不要把 A/B/C/D 选项写进 stem；选项只放 options。
 11. 任务型阅读：一篇短文 + Task 1 简答 + Task 2 续写必须是 1 道题。stem 含材料与全部任务；options=[]；correct_answer 按小题数组，最后一项为续写范文或要点。
-12. 新中考选词填空：一篇短文，约 6～8 空，词库（含 1～2 个干扰词）写在 stem 末尾。options=[]。correct_answer 按空序给词。
-13. 新中考词性转换：只出 1 个句子，括号给出原词。options=[]。correct_answer 只有变形后的那一个词。
-14. 新中考首字母填空：一篇短文，约 6～8 空，空位保留首字母（如 h_____）。options=[]。correct_answer 写完整单词。
-15. 新中考回答问题：一篇短文加 4～6 个简答题，不要续写。options=[]。correct_answer 按问序，每问一个简答。"""
+12. 新中考语篇语法选择：一篇短文约 8～10 空。options 按空二维数组。correct_answer 按空序填字母。
+13. 新中考选词填空：两组五选四。每组词库 5 个词、4 个空，写在对应短文前。options=[]。correct_answer 按空序给词。
+14. 新中考词性转换：一篇短文约 6 空，括号给出原词。options=[]。correct_answer 按空序只给变形后的词。
+15. 新中考句式表达：一段对话里 3 句需按中文提示补全。options=[]。correct_answer 按句给英文，可接受说法放在同一项。
+16. 新中考非连续性文本：一份海报或通知加 4～5 道选择题。options 按小题二维数组。correct_answer 填字母。
+17. 新中考六选五：一篇短文 5 个空，options 是 6 个句子。correct_answer 按空序填字母，留一句不用。
+18. 新中考回答问题：一篇短文、5 道简答和 1 道约 30 词微写作。options=[]。correct_answer 共 6 项，最后一项是微写作范文或要点。"""
 
 
 _LONG_FORM_TYPE_KEYWORDS = ("完形", "阅读", "七选五", "任务型", "书面表达", "听力")
@@ -2508,11 +2516,11 @@ def _normalize_generated_practice_item(
     if isinstance(payload.get("knowledge_tag_names"), str):
         payload["knowledge_tag_names"] = [payload["knowledge_tag_names"]]
     normalized = _resolve_ids_from_names(payload, type_by_name=type_by_name, tag_by_name=tag_by_name)
-    from app.services.zhongkao_types import is_zhongkao_type
+    from app.services.zhongkao_types import clears_options
 
     if not normalized["stem"]:
         return None
-    if is_zhongkao_type(question_type_name):
+    if clears_options(question_type_name):
         normalized["options"] = []
     normalized["question_type_id"] = question_type_id
     normalized["question_type_name"] = question_type_name

@@ -79,30 +79,48 @@ def seed_data() -> None:
         ("完成句子", "根据提示完成句子/填入正确形式", "表达与改写", 51),
         ("翻译", "中英互译（词组/句子/段落）", "表达与改写", 52),
         ("书面表达", "应用文/续写/概要等写作题", "表达与改写", 53),
-        # 上海新中考卷面题型。词库、原词、首字母都写在题干，options 留空。
+        # 2027 上海新中考笔试样卷。长篇完形仍用「完形填空」。
         (
-            "新中考选词填空",
-            "一篇短文配词库。词库写在题干，options 留空，correct_answer 按空序填写词库中的词",
+            "新中考语篇语法选择",
+            "一篇短文多空四选一，考语法。options 用二维数组按空分组，correct_answer 按空序填字母",
             "新中考",
             60,
         ),
         (
-            "新中考词性转换",
-            "一题一句。括号里的原词留在题干，correct_answer 只写变形后的词，options 留空",
+            "新中考选词填空",
+            "两组五选四。每组词库写在对应短文前，options 留空，correct_answer 按空序填写词库中的词",
             "新中考",
             61,
         ),
         (
-            "新中考首字母填空",
-            "一篇短文，空位给出首字母。options 留空，correct_answer 按空序写完整单词",
+            "新中考词性转换",
+            "一篇短文多空。括号里的原词留在题干，options 留空，correct_answer 按空序只写变形后的词",
             "新中考",
             62,
         ),
         (
-            "新中考回答问题",
-            "一篇短文后若干简答。options 留空，correct_answer 按问序填写；同一问多种说法用数组。不含续写",
+            "新中考句式表达",
+            "一段对话，按中文提示补全句子。中文提示留在题干，options 留空，correct_answer 按句填写；同一句多种说法用数组",
             "新中考",
             63,
+        ),
+        (
+            "新中考非连续性文本",
+            "海报、通知或图表后若干选择题。材料写入 stem，options 用二维数组按小题分组，correct_answer 填字母",
+            "新中考",
+            64,
+        ),
+        (
+            "新中考六选五",
+            "短文还原，六个句子选五个。options 是同一行的六个句子，correct_answer 按空序填字母",
+            "新中考",
+            65,
+        ),
+        (
+            "新中考回答问题",
+            "一篇短文后五道简答加一题约 30 词微写作。options 留空，correct_answer 按问序，最后一项是范文或要点",
+            "新中考",
+            66,
         ),
     ]
 
@@ -189,6 +207,10 @@ def seed_data() -> None:
     try:
         # 题型幂等初始化 / 同步分类与排序
         existing_by_name = {item.name: item for item in db.query(QuestionType).all()}
+        for stale_name in ("新中考首字母填空",):
+            stale = existing_by_name.get(stale_name)
+            if stale and stale.status != "inactive":
+                stale.status = "inactive"
         for type_name, type_desc, category, sort_order in question_types_seed:
             existing = existing_by_name.get(type_name)
             if existing:

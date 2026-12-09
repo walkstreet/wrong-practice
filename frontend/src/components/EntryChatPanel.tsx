@@ -15,7 +15,7 @@ import { answersHaveContent, compactAnswers } from "../utils/answerSlots";
 import { buildKnowledgeTagSelectOptions } from "../utils/knowledgeTags";
 import { listToLines } from "../utils/optionLines";
 import { buildQuestionTypeSelectOptions } from "../utils/questionTypes";
-import { zhongkaoProfile } from "../utils/zhongkaoTypes";
+import { zhongkaoClearsOptions, zhongkaoProfile } from "../utils/zhongkaoTypes";
 
 const MAX_IMAGES = 5;
 
@@ -366,7 +366,7 @@ export default function EntryChatPanel({
                           value={item.stem}
                           onChange={(event) => updateItem(item.local_id, { stem: event.target.value })}
                         />
-                        {zhongkaoProfile(typeName) || !item.options?.length ? null : (
+                        {zhongkaoClearsOptions(typeName) || !item.options?.length ? null : (
                           <pre className="entry-chat-options">{listToLines(item.options)}</pre>
                         )}
                         <AnswerSlotsInput
@@ -388,7 +388,7 @@ export default function EntryChatPanel({
                               updateItem(item.local_id, {
                                 question_type_id: value,
                                 question_type_name: nextName,
-                                ...(zhongkaoProfile(nextName) ? { options: [] } : {}),
+                                ...(zhongkaoClearsOptions(nextName) ? { options: [] } : {}),
                               });
                             }}
                           />
