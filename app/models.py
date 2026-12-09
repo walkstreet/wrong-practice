@@ -18,6 +18,7 @@ class IngestSource(str, Enum):
     ocr = "ocr"
     manual = "manual"
     ai = "ai"
+    chat = "chat"
 
 
 AI_QUESTION_SOURCE = "AI出题"
@@ -334,6 +335,22 @@ class QuestionClaimRequest(Base):
     review_note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class AiUsageEvent(Base):
+    """一次大模型调用。用来统计 AI 使用量，不替代行为审计。"""
+
+    __tablename__ = "ai_usage_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    actor_username: Mapped[str | None] = mapped_column(String(64))
+    organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id"), index=True)
+    feature: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    model: Mapped[str | None] = mapped_column(String(64))
+    ok: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    units: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
 class ActivityLog(Base):

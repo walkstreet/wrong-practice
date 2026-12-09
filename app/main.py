@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import KnowledgeTag, QuestionType, User, UserRole
+from app.models import KnowledgeTag, QuestionType, User, UserRole, WrongQuestion
 from app.routers.admin_activity import router as admin_activity_router
 from app.routers.admin_assignments import router as admin_assignments_router
 from app.routers.admin_groups import router as admin_groups_router
@@ -79,6 +79,98 @@ def seed_data() -> None:
         ("完成句子", "根据提示完成句子/填入正确形式", "表达与改写", 51),
         ("翻译", "中英互译（词组/句子/段落）", "表达与改写", 52),
         ("书面表达", "应用文/续写/概要等写作题", "表达与改写", 53),
+        # 2027 上海新中考笔试样卷。长篇完形仍用「完形填空」。
+        (
+            "上海新中考语篇语法选择",
+            "一篇短文多空四选一，考语法。options 用二维数组按空分组，correct_answer 按空序填字母",
+            "上海新中考",
+            60,
+        ),
+        (
+            "上海新中考选词填空",
+            "两组五选四。每组词库写在对应短文前，options 留空，correct_answer 按空序填写词库中的词",
+            "上海新中考",
+            61,
+        ),
+        (
+            "上海新中考词性转换",
+            "一篇短文多空。括号里的原词留在题干，options 留空，correct_answer 按空序只写变形后的词",
+            "上海新中考",
+            62,
+        ),
+        (
+            "上海新中考句式表达",
+            "一段对话，按中文提示补全句子。中文提示留在题干，options 留空，correct_answer 按句填写；同一句多种说法用数组",
+            "上海新中考",
+            63,
+        ),
+        (
+            "上海新中考非连续性文本",
+            "海报、通知或图表后若干选择题。材料写入 stem，options 用二维数组按小题分组，correct_answer 填字母",
+            "上海新中考",
+            64,
+        ),
+        (
+            "上海新中考六选五",
+            "短文还原，六个句子选五个。options 是同一行的六个句子，correct_answer 按空序填字母",
+            "上海新中考",
+            65,
+        ),
+        (
+            "上海新中考回答问题",
+            "一篇短文后五道简答加一题约 30 词微写作。options 留空，correct_answer 按问序，最后一项是范文或要点",
+            "上海新中考",
+            66,
+        ),
+        # 上海高考笔试。2025 年起听力并入机考，不在这套笔试题型里。
+        (
+            "上海高考语法填空",
+            "一篇短文多空。有提示词的空把原词留在题干，只做动词形式变化；没有提示词的空每空一个虚词。options 留空",
+            "上海高考",
+            70,
+        ),
+        (
+            "上海高考十一选十",
+            "11 个词选 10 个填入短文，每词只用一次。options 是 11 个词，correct_answer 按空序填字母",
+            "上海高考",
+            71,
+        ),
+        (
+            "上海高考完形填空",
+            "短文多空四选一。options 用二维数组按空分组，correct_answer 按空序填字母",
+            "上海高考",
+            72,
+        ),
+        (
+            "上海高考阅读理解",
+            "短文后若干选择题。材料写入 stem，options 用二维数组按小题分组，correct_answer 填字母",
+            "上海高考",
+            73,
+        ),
+        (
+            "上海高考六选四",
+            "短文还原，六个句子选四个。options 是六个句子，correct_answer 按空序填字母，有两句多余",
+            "上海高考",
+            74,
+        ),
+        (
+            "上海高考概要写作",
+            "阅读短文后用自己的话写 60 词以内的概要。options 留空，correct_answer 一项，写范文或要点",
+            "上海高考",
+            75,
+        ),
+        (
+            "上海高考中译英",
+            "若干中文句子译成英语，合成一题。中文句子写在题干，options 留空，correct_answer 按句填写",
+            "上海高考",
+            76,
+        ),
+        (
+            "上海高考写作",
+            "按情境写一篇 120 词左右的短文。options 留空，correct_answer 一项，写范文或要点",
+            "上海高考",
+            77,
+        ),
     ]
 
     # 使用路径方式定义知识点，自动生成父子层级，重复执行不会重复插入。
@@ -164,6 +256,63 @@ def seed_data() -> None:
     try:
         # 题型幂等初始化 / 同步分类与排序
         existing_by_name = {item.name: item for item in db.query(QuestionType).all()}
+        legacy_type_names = {
+            "新中考语篇语法选择": "上海新中考语篇语法选择",
+            "新中考选词填空": "上海新中考选词填空",
+            "新中考词性转换": "上海新中考词性转换",
+            "新中考句式表达": "上海新中考句式表达",
+            "新中考非连续性文本": "上海新中考非连续性文本",
+            "新中考六选五": "上海新中考六选五",
+            "新中考回答问题": "上海新中考回答问题",
+            "新中考首字母填空": "上海新中考首字母填空",
+            "高考语法填空": "上海高考语法填空",
+            "高考十一选十": "上海高考十一选十",
+            "高考完形填空": "上海高考完形填空",
+            "高考阅读理解": "上海高考阅读理解",
+            "高考六选四": "上海高考六选四",
+            "高考概要写作": "上海高考概要写作",
+            "高考中译英": "上海高考中译英",
+            "高考写作": "上海高考写作",
+        }
+        for old_name, new_name in legacy_type_names.items():
+            old = existing_by_name.get(old_name)
+            if old is None:
+                continue
+            new = existing_by_name.get(new_name)
+            if new is None:
+                old.name = new_name
+                existing_by_name[new_name] = old
+                del existing_by_name[old_name]
+                continue
+            old_count = db.query(WrongQuestion).filter(WrongQuestion.question_type_id == old.id).count()
+            new_count = db.query(WrongQuestion).filter(WrongQuestion.question_type_id == new.id).count()
+            if new_count and not old_count:
+                db.delete(old)
+                db.flush()
+                del existing_by_name[old_name]
+                continue
+            if old_count and new_count:
+                db.query(WrongQuestion).filter(WrongQuestion.question_type_id == old.id).update(
+                    {WrongQuestion.question_type_id: new.id},
+                    synchronize_session=False,
+                )
+                db.delete(old)
+                db.flush()
+                del existing_by_name[old_name]
+                continue
+            db.delete(new)
+            db.flush()
+            old.name = new_name
+            del existing_by_name[old_name]
+            existing_by_name[new_name] = old
+        for stale_name in ("上海新中考首字母填空", "新中考首字母填空"):
+            stale = existing_by_name.get(stale_name)
+            if not stale:
+                continue
+            if stale.category == "新中考":
+                stale.category = "上海新中考"
+            if stale.status != "inactive":
+                stale.status = "inactive"
         for type_name, type_desc, category, sort_order in question_types_seed:
             existing = existing_by_name.get(type_name)
             if existing:

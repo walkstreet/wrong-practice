@@ -24,7 +24,7 @@ export default function HelpPage() {
         <article className="help-article">
           <h2>难度等级 1–5</h2>
           <p className="help-lead">
-            难度衡量的是<strong>题目本身</strong>对目标学段英语学习者的认知负担，不是这道题有没有被做错。识别录入会按同一套口径给出建议值，仍可人工改。
+            难度衡量的是<strong>题目本身</strong>对目标学段英语学习者的认知负担，不是这道题有没有被做错。对话录入看图时会按同一套口径给出建议值，仍可人工改。
           </p>
           <h3>怎么评</h3>
           <ol className="help-steps">

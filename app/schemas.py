@@ -135,6 +135,20 @@ class AiExtractConfirmOut(BaseModel):
     ids: list[int]
 
 
+class EntryChatItem(AiExtractDraftItem):
+    paper_no: str | None = None
+
+
+class EntryChatOut(BaseModel):
+    session_id: str
+    reply: str
+    phase: str
+    image_urls: list[str] = Field(default_factory=list)
+    items: list[EntryChatItem] = Field(default_factory=list)
+    imported_count: int = 0
+    imported_ids: list[int] = Field(default_factory=list)
+
+
 class SuggestKnowledgeTagsIn(BaseModel):
     stem: str = Field(min_length=1)
     options: list[OptionItem] = Field(default_factory=list)
@@ -250,6 +264,41 @@ class ActivityLogOut(BaseModel):
 class ActivityLogListOut(BaseModel):
     total: int
     items: list[ActivityLogOut]
+
+
+class AiUsageFeatureStat(BaseModel):
+    feature: str
+    label: str
+    calls: int
+    ok_count: int
+    failed_count: int
+    units: int
+
+
+class AiUsageBucket(BaseModel):
+    key: str
+    label: str
+    calls: int
+    ok_count: int
+    failed_count: int
+
+
+class AiUsageUserStat(BaseModel):
+    rank: int
+    actor_username: str | None = None
+    calls: int
+    ok_count: int
+
+
+class AiUsageSummaryOut(BaseModel):
+    grain: str
+    actor_username: str | None = None
+    total: int
+    ok_count: int
+    failed_count: int
+    buckets: list[AiUsageBucket]
+    by_feature: list[AiUsageFeatureStat]
+    ranking: list[AiUsageUserStat]
 
 
 class WrongQuestionAiAnalyzeIn(BaseModel):

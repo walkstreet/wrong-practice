@@ -71,6 +71,29 @@ def _normalize_answers_for_storage(options: Any, answers: list[Any]) -> list[Any
     return [_normalize_answer_value_with_options(candidates, item) for item in answers]
 
 
+def _stored_options(db: Session, question_type_id: int, options: Any) -> Any:
+    """选词、词性转换、句式表达和 5+1 的材料在题干里，选项列保持为空。
+
+    六选五若把六个句子写在同一行，存成一维列表，按空计分。
+    """
+    from app.services.gaokao_types import clears_options as gaokao_clears_options
+    from app.services.gaokao_types import flattens_shared_options
+    from app.services.zhongkao_types import ZHONGKAO_SIX_CHOOSE_FIVE, clears_options
+
+    type_obj = db.get(models.QuestionType, question_type_id)
+    name = type_obj.name if type_obj else ""
+    if clears_options(name) or gaokao_clears_options(name):
+        return []
+    if (
+        (name == ZHONGKAO_SIX_CHOOSE_FIVE or flattens_shared_options(name))
+        and isinstance(options, list)
+        and len(options) == 1
+        and isinstance(options[0], list)
+    ):
+        return [str(item).strip() for item in options[0] if str(item).strip()]
+    return options
+
+
 def _organization_id_for_creator(db: Session, created_by: int | None) -> int | None:
     if not created_by:
         return None
@@ -84,11 +107,12 @@ def create_wrong_question(
     *,
     created_by: int | None = None,
 ) -> models.WrongQuestion:
-    normalized_correct_answer = _normalize_answers_for_storage(payload.options, payload.correct_answer)
-    normalized_wrong_answer = _normalize_answers_for_storage(payload.options, payload.wrong_answer or [])
+    options = _stored_options(db, payload.question_type_id, payload.options)
+    normalized_correct_answer = _normalize_answers_for_storage(options, payload.correct_answer)
+    normalized_wrong_answer = _normalize_answers_for_storage(options, payload.wrong_answer or [])
     question = models.WrongQuestion(
         stem=payload.stem,
-        options=payload.options,
+        options=options,
         correct_answer=normalized_correct_answer,
         wrong_answer=normalized_wrong_answer,
         question_type_id=payload.question_type_id,
@@ -128,11 +152,12 @@ def _insert_wrong_questions(
 ) -> list[models.WrongQuestion]:
     created: list[models.WrongQuestion] = []
     for payload in items:
-        normalized_correct_answer = _normalize_answers_for_storage(payload.options, payload.correct_answer)
-        normalized_wrong_answer = _normalize_answers_for_storage(payload.options, payload.wrong_answer or [])
+        options = _stored_options(db, payload.question_type_id, payload.options)
+        normalized_correct_answer = _normalize_answers_for_storage(options, payload.correct_answer)
+        normalized_wrong_answer = _normalize_answers_for_storage(options, payload.wrong_answer or [])
         question = models.WrongQuestion(
             stem=payload.stem,
-            options=payload.options,
+            options=options,
             correct_answer=normalized_correct_answer,
             wrong_answer=normalized_wrong_answer,
             question_type_id=payload.question_type_id,
@@ -765,6 +790,9 @@ def review_question_claim(
 def update_wrong_question(db: Session, question: models.WrongQuestion, payload: schemas.WrongQuestionUpdate) -> models.WrongQuestion:
     updates = payload.model_dump(exclude_unset=True)
     knowledge_tag_ids = updates.pop("knowledge_tag_ids", None)
+    type_id = updates.get("question_type_id", question.question_type_id)
+    if "options" in updates or "question_type_id" in updates:
+        updates["options"] = _stored_options(db, type_id, updates.get("options", question.options))
     next_options = updates.get("options", question.options)
     if "correct_answer" in updates:
         updates["correct_answer"] = _normalize_answers_for_storage(next_options, updates["correct_answer"])
@@ -2826,6 +2854,14 @@ def _learner_fill_slots(
     stem: str = "",
     question_type_name: str | None = None,
 ) -> list[bool] | None:
+    from app.services.gaokao_types import gaokao_fill_count
+    from app.services.zhongkao_types import zhongkao_fill_count
+
+    shared_count = zhongkao_fill_count(question_type_name, stem, correct_answer) or gaokao_fill_count(
+        question_type_name, stem, correct_answer
+    )
+    if shared_count:
+        return [True] * shared_count
     if _is_flat_string_list(options) or _is_grouped_string_list(options):
         return None
     if is_task_reading(stem, question_type_name):
@@ -2852,6 +2888,14 @@ def _learner_slot_kinds(
     stem: str = "",
     question_type_name: str | None = None,
 ) -> list[str] | None:
+    from app.services.gaokao_types import gaokao_slot_kinds
+    from app.services.zhongkao_types import zhongkao_slot_kinds
+
+    paper_kinds = zhongkao_slot_kinds(question_type_name, stem, correct_answer) or gaokao_slot_kinds(
+        question_type_name, stem, correct_answer
+    )
+    if paper_kinds:
+        return paper_kinds
     if not is_task_reading(stem, question_type_name):
         return None
     if _is_flat_string_list(options) or _is_grouped_string_list(options):
@@ -3090,19 +3134,17 @@ def _score_answer(
     """
     user = user_answer if isinstance(user_answer, list) else []
     standard = standard_answer if isinstance(standard_answer, list) else []
-    if _is_grouped_string_list(options):
+    grouped = _is_grouped_string_list(options)
+    if grouped and not (slot_kinds and len(slot_kinds) > len(options)):
         total = len(options)
         flags = [
             _slot_match(user[idx] if idx < len(user) else None, standard[idx] if idx < len(standard) else None)
             for idx in range(total)
         ]
         return sum(1 for ok in flags if ok), total, flags
-    if _is_flat_string_list(options):
-        ok = _canonicalize_answer(user, unordered=True) == _canonicalize_answer(standard, unordered=True)
-        return (1 if ok else 0), 1, [ok]
     if slot_kinds:
         total = len(slot_kinds)
-        flags: list[bool] = []
+        flags = []
         for idx, kind in enumerate(slot_kinds):
             user_val = user[idx] if idx < len(user) else None
             std_val = standard[idx] if idx < len(standard) else None
@@ -3111,6 +3153,9 @@ def _score_answer(
             else:
                 flags.append(_slot_match(user_val, std_val))
         return sum(1 for ok in flags if ok), total, flags
+    if _is_flat_string_list(options):
+        ok = _canonicalize_answer(user, unordered=True) == _canonicalize_answer(standard, unordered=True)
+        return (1 if ok else 0), 1, [ok]
     comparable: list[tuple[Any, Any]] = []
     for idx, std_item in enumerate(_unwrap_answer_list(standard) or standard):
         if std_item is None or (isinstance(std_item, str) and not str(std_item).strip()):

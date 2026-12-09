@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import SessionLocal
 from app.services import llm as llm_service
+from app.services.ai_usage import bind_ai_actor, current_ai_actor
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,11 @@ async def run_question_analyses(question_ids: list[int]) -> None:
     for question_id in question_ids:
         db = SessionLocal()
         try:
+            if current_ai_actor() is None:
+                item = db.get(models.WrongQuestion, question_id)
+                creator_id = getattr(item, "created_by", None) if item else None
+                if creator_id:
+                    bind_ai_actor(db.get(models.User, creator_id))
             await persist_question_ai_analysis(db, question_id, skip_if_present=True)
         except Exception:
             logger.exception("入库后自动分析失败 question_id=%s", question_id)

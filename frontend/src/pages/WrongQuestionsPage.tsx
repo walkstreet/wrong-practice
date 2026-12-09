@@ -28,6 +28,7 @@ import { DIFFICULTY_LEVELS, difficultyLabel } from "../utils/difficulty";
 import { compactAnswers } from "../utils/answerSlots";
 import { linesToOptions, listToLines } from "../utils/optionLines";
 import { buildQuestionTypeSelectOptions } from "../utils/questionTypes";
+import { zhongkaoClearsOptions } from "../utils/zhongkaoTypes";
 
 const { Text } = Typography;
 
@@ -318,7 +319,8 @@ export default function WrongQuestionsPage({
   async function handleEditSubmit() {
     if (!editing) return;
     const values = await editForm.validateFields();
-    const options = linesToOptions(values.options_lines);
+    const typeName = questionTypes.find((item) => item.id === values.question_type_id)?.name;
+    const options = zhongkaoClearsOptions(typeName) ? [] : linesToOptions(values.options_lines);
     const correct_answer = compactAnswers(values.correct_answer || []);
     if (!correct_answer.length) {
       message.warning("请填写正确答案");
@@ -356,7 +358,9 @@ export default function WrongQuestionsPage({
       questionTypes.find((t) => t.id === questionTypeId)?.name ||
       (editing ? typeMap.get(editing.question_type_id) : null) ||
       null;
-    const options = linesToOptions(editForm.getFieldValue("options_lines")) || editing?.options || [];
+    const options = zhongkaoClearsOptions(questionTypeName)
+      ? []
+      : linesToOptions(editForm.getFieldValue("options_lines")) || editing?.options || [];
     const formCorrect = compactAnswers(editForm.getFieldValue("correct_answer") || []);
     const correct_answer = formCorrect.length ? formCorrect : editing?.correct_answer || [];
     setSuggestingTags(true);

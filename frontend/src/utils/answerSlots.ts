@@ -1,6 +1,7 @@
 import type { AnswerItem, OptionItem } from "../types";
 import { isTaskReadingType } from "./questionTypes";
 import { inferTaskSlotKinds, looksLikeTaskReading } from "./taskReading";
+import { zhongkaoAnswerSlots, zhongkaoProfile, zhongkaoSlotCount } from "./zhongkaoTypes";
 
 export type AnswerSlotKind = "choice" | "blank" | "short" | "writing";
 
@@ -28,6 +29,8 @@ function isGroupedOptions(options?: OptionItem[] | null): options is string[][] 
 }
 
 export function hidesOptionsField(typeName?: string | null): boolean {
+  const zhongkao = zhongkaoProfile(typeName);
+  if (zhongkao) return !zhongkao.storesOptions;
   return /任务型|语法填空|短文改错|单词拼写|句型转换|完成句子|翻译|书面表达/.test(typeName || "");
 }
 
@@ -122,6 +125,50 @@ export function buildAnswerLayout(params: {
   const name = params.typeName || "";
   const answers = params.answers || [];
   const options = params.options || [];
+  const zhongkao = zhongkaoProfile(name);
+
+  if (zhongkao?.answerMode === "choice") {
+    const count = isGroupedOptions(options) ? options.length : Math.max(answers.length, 1);
+    return {
+      extra: zhongkao.answerExtra,
+      hideOptions: false,
+      allowAdd: !isGroupedOptions(options),
+      addLabel: zhongkao.addLabel,
+      slots: Array.from({ length: count }, (_, index) => ({
+        kind: "choice" as const,
+        label: `第 ${index + 1} ${zhongkao.unitLabel}`,
+        rows: 1,
+        placeholder: zhongkao.slotPlaceholder,
+      })),
+    };
+  }
+
+  if (zhongkao?.answerMode === "shared") {
+    const count = zhongkaoSlotCount(zhongkao, params.stem, answers);
+    return {
+      extra: zhongkao.answerExtra,
+      hideOptions: false,
+      allowAdd: true,
+      addLabel: zhongkao.addLabel,
+      slots: Array.from({ length: count }, (_, index) => ({
+        kind: "choice" as const,
+        label: `第 ${index + 1} 空`,
+        rows: 1,
+        placeholder: zhongkao.slotPlaceholder,
+      })),
+    };
+  }
+
+  if (zhongkao) {
+    const count = zhongkaoSlotCount(zhongkao, params.stem, answers);
+    return {
+      extra: zhongkao.answerExtra,
+      hideOptions: true,
+      allowAdd: zhongkao.allowAdd,
+      addLabel: zhongkao.addLabel,
+      slots: zhongkaoAnswerSlots(zhongkao, count),
+    };
+  }
 
   if (isTaskReadingType(name) || looksLikeTaskReading(params.stem)) {
     const kinds = inferTaskSlotKinds(params.stem || "", answers, name);
@@ -175,7 +222,7 @@ export function buildAnswerLayout(params: {
     };
   }
 
-  if (/单项选择/.test(name)) {
+  if (/单项选择|听力/.test(name)) {
     return {
       extra: "填选项字母，或直接写选项全文。",
       hideOptions: false,

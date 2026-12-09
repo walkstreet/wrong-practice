@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import settings
+from app.services.ai_usage import tracks_ai
 
 SYSTEM_PROMPT = """你是一位资深英语教师，擅长句法分析与错题讲解。
 请根据题目信息完成两项分析，并严格返回 JSON（不要 markdown 代码块，不要额外文字）。
@@ -20,10 +21,12 @@ SYSTEM_PROMPT = """你是一位资深英语教师，擅长句法分析与错题�
    - summary 必须点明本题考点（时态、从句、非谓语等）。
    - 只突出与考点相关的结构，不要把每个虚词都当成教学重点。
    - 若题干含 2～3 个相关短句，可返回多句。
-2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写**：不要做句子成分分析。
+2. **完形填空 / 阅读理解 / 七选五 / 任务型阅读 / 听力 / 书面表达 / 单词拼写 / 上海新中考语篇语法选择 / 上海新中考选词填空 / 上海新中考词性转换 / 上海新中考句式表达 / 上海新中考非连续性文本 / 上海新中考六选五 / 上海新中考回答问题 / 上海高考语法填空 / 上海高考十一选十 / 上海高考完形填空 / 上海高考阅读理解 / 上海高考六选四 / 上海高考概要写作 / 上海高考中译英 / 上海高考写作**：不要做句子成分分析。
    - sentence_analyses 返回空数组，不要写 sentence_analysis。
    - 把精力放在 solving_analysis：结合语境讲清为什么选这个答案。
    - 任务型阅读：按小题讲解 Task 1 简答依据；Task 2 续写给结构要点与可接受内容，不要要求唯一措辞。
+   - 上海新中考语篇语法选择、非连续性文本、六选五：按空或按小题对照选项讲依据。上海新中考选词填空：按空说明对应词库里为什么是这个词。上海新中考词性转换：按空讲括号原词如何变形。上海新中考句式表达：按句讲中文提示对应的句式。上海新中考回答问题：前几问讲短文依据，最后一问是约 30 词微写作，不要写成续写。
+   - 上海高考：语法填空有提示词时只变形、不改词性，无提示词时每空一个虚词。十一选十按空讲词库，有一个词多余。六选四有两句多余。概要写作 60 词以内，用自己的话。中译英按句讲可接受译法。写作 120 词左右，不要写成读后续写。
 3. **长文语法填空 / 改错**：可以做成分分析，但禁止把整段材料当作 target_sentence。
    - 只抽取含空格/横线/考查点的完整句子（最多 3 句）。
 4. 用户指定了分析句时：无论题型，只对指定句做成分分析。
@@ -868,7 +871,12 @@ _SKIP_SENTENCE_ANALYSIS_TYPE_RE = re.compile(
 
 
 def wants_sentence_analysis(question_type_name: str) -> bool:
+    from app.services.gaokao_types import is_gaokao_type
+    from app.services.zhongkao_types import is_zhongkao_type
+
     name = question_type_name or ""
+    if is_zhongkao_type(name) or is_gaokao_type(name):
+        return False
     if _SENTENCE_ANALYSIS_TYPE_RE.search(name):
         return True
     if _SKIP_SENTENCE_ANALYSIS_TYPE_RE.search(name):
@@ -887,6 +895,9 @@ def build_user_prompt(
     note: str | None,
     focus_sentences: list[str] | None = None,
 ) -> str:
+    from app.services.gaokao_types import gaokao_focus_hint
+    from app.services.zhongkao_types import zhongkao_focus_hint
+
     tags = "、".join(knowledge_tag_names) if knowledge_tag_names else "（未标注）"
     focus = [s.strip() for s in (focus_sentences or []) if s and s.strip()][:3]
 
@@ -901,6 +912,10 @@ def build_user_prompt(
 
 【指定分析句】
 {focus_block}"""
+    elif zhongkao_focus_hint(question_type_name):
+        focus_hint = zhongkao_focus_hint(question_type_name) or ""
+    elif gaokao_focus_hint(question_type_name):
+        focus_hint = gaokao_focus_hint(question_type_name) or ""
     elif not wants_sentence_analysis(question_type_name):
         focus_hint = """请特别注意（语篇/听力/写作等）：
 1. 不要做句子成分分析。sentence_analyses 必须是空数组，不要编造 target_sentence。
@@ -943,6 +958,7 @@ def build_user_prompt(
 {focus_hint}"""
 
 
+@tracks_ai("question_analysis")
 async def analyze_wrong_question(
     *,
     stem: str,
@@ -1179,6 +1195,7 @@ def _normalize_weakness_payload(parsed: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@tracks_ai("weakness")
 async def analyze_learning_weaknesses(
     *,
     items: list[dict[str, Any]],
@@ -1347,6 +1364,7 @@ def _normalize_knowledge_lesson(parsed: dict[str, Any], fallback_name: str) -> d
     }
 
 
+@tracks_ai("lesson", model_index=None)
 async def analyze_knowledge_point_lesson(
     *,
     knowledge_point: str,
@@ -1430,6 +1448,7 @@ def _normalize_knowledge_quiz(parsed: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@tracks_ai("quiz_generate", model_index=None)
 async def generate_knowledge_point_quiz(
     *,
     knowledge_point: str,
@@ -1516,6 +1535,7 @@ _FALLBACK_ENCOURAGE_LOSS = (
 )
 
 
+@tracks_ai("quiz_grade", model_index=None)
 async def grade_knowledge_point_quiz(
     *,
     knowledge_point: str,
@@ -1600,6 +1620,7 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
       "question_type_name": "必须从给定题型名称中选一个",
       "knowledge_tag_names": [],
       "difficulty": 1到5的整数或 null,
+      "paper_no": "卷面大题号，只要数字，如 23；没有则 null",
       "source": "来源猜测或 null",
       "note": "补充说明或 null",
       "confidence": 0到1的小数,
@@ -1615,7 +1636,7 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
 4. question_type_name 只能从用户提供的题型目录中选择；不确定时选最接近的并写入 warnings。
 5. knowledge_tag_names 固定返回空数组 []，知识点交给人工后续标注，不要猜测填写。
 6. 保持英文原文，不要翻译题干；尽量保留填空横线。
-7. **题号忽略**：若题目前有明显序号（如 61. / 62、 / （3） / 第12题），stem 中不要写入该序号，从真正题干文字开始。大题内部的 1. 2. 3. 小题号要保留。
+7. **题号**：若题目前有明显大题序号（如 61. / 62、 / （3） / 第12题），stem 里不要写这个序号，从真正题干开始；同时必须把该序号写入 paper_no（只写数字，如 "23"）。大题内部的 1. 2. 3. 小题号留在 stem 里，不要当成 paper_no。
 8. **题干与选项分离（必须）**：stem 只写材料、问题与填空横线，禁止把 A/B/C/D 选项抄进 stem。选项必须且只放在 options 字段（带字母前缀，如 "A. xxx"）。
 9. **难度 difficulty 必须给 1–5 整数**（题目完全看不清时才用 null）。评的是题目本身的认知负担，不是学生有没有做错。口径（英语试题，介于两档就低不就高）：
    - 1 入门：课标最常用词、单一考点、选项一眼可分、几乎不需上下文。
@@ -1630,21 +1651,53 @@ EXTRACT_SYSTEM_PROMPT = """你是英语试卷视觉识别与结构化抽取助�
     - 禁止把 Task 1 的 1/2/3… 拆成多题；禁止把 Task 2 续写拆成「书面表达」。
     - 多张图片是连续试卷页时，上一页短文与下一页 Task 必须拼进同一题。
     - 上一大题残留（完形选项、页眉页脚、背面透字）忽略；下一题号/大题（如 Exercise E、Complete the table）另开一题。
-    - options 必须 []。correct_answer 按小题顺序：Task 1 每问一项（可用 | 表示多可接受答案）；最后一项是 Task 2 范文或评分要点。卷面无答案时按小题数填空字符串占位（6 小题 → ["","","","","",""]），并在 warnings 写「答案未印在卷面，请人工填写；最后一项为续写范文/要点」。"""
+    - options 必须 []。correct_answer 按小题顺序：Task 1 每问一项（可用 | 表示多可接受答案）；最后一项是 Task 2 范文或评分要点。卷面无答案时按小题数填空字符串占位（6 小题 → ["","","","","",""]），并在 warnings 写「答案未印在卷面，请人工填写；最后一项为续写范文/要点」。
+11. **上海新中考题型（按 2027 上海卷面，不要改名，不要用首字母填空）**：
+    - Choose the best answer / 语篇语法选择：题型用「上海新中考语篇语法选择」。一篇一个 item。stem 只写短文，options 按空做二维数组，correct_answer 按空序填字母。
+    - 方框选词、两组五选四：题型用「上海新中考选词填空」。词库和短文都写进 stem，options 必须 []，correct_answer 按空序写单词。
+    - Complete the passage with the proper forms / 语篇词性转换：题型用「上海新中考词性转换」。一篇一个 item，不是一句一题。括号原词留在 stem，options=[]，correct_answer 按空序只写变形后的词。
+    - Complete the sentences in the dialogue / 按中文提示补全对话：题型用「上海新中考句式表达」。一段对话一个 item。中文提示留在 stem，options=[]，correct_answer 按句写英文。
+    - 海报、通知、图表等多模态材料后的选择题：题型用「上海新中考非连续性文本」。材料和小题写进 stem，options 按小题二维数组，correct_answer 填字母。
+    - 长篇 Choose the best word for each blank：题型用「完形填空」，不要新建名称。options 按空二维数组，correct_answer 填字母。
+    - 六选五句子还原（A–F 选五个，一句多余）：题型用「上海新中考六选五」，不要用「七选五」。options 用一维数组，按 A 到 F 各写一项。correct_answer 按空序填字母。
+    - Read the story and answer the questions，且最后一题是约 30 词的开放写作：题型用「上海新中考回答问题」。短文、简答和微写作合成 1 题。options=[]，correct_answer 按问序，最后一项是微写作范文或要点。不要改成「任务型阅读」或「书面表达」。
+    - 只有出现 Task 1 / Task 2 或明确续写故事时，才用「任务型阅读」。
+12. **上海高考笔试（不要用全国卷的七选五、应用文、读后续写）**：
+    - 语法填空：题型用「上海高考语法填空」。一篇一个 item。有提示词的空把原词留在 stem 括号里，无提示词的空只留横线。options=[]，correct_answer 按空序写词。
+    - 十一选十：题型用「上海高考十一选十」。options 是 11 个词，correct_answer 按空序填字母，留一个词不用。
+    - 完形填空：题型用「上海高考完形填空」。options 按空二维数组，correct_answer 填字母。
+    - 阅读四选一：题型用「上海高考阅读理解」。一篇一个 item，options 按小题二维数组。
+    - 六选四：题型用「上海高考六选四」，不要用「七选五」。options 是 6 个句子，correct_answer 按空序填字母，留两句不用。
+    - 概要写作：题型用「上海高考概要写作」。短文一个 item，options=[]，correct_answer 一项，60 词以内的范文或要点。
+    - 中译英：题型用「上海高考中译英」。若干中文句子合成 1 题，options=[]，correct_answer 按句写英文。
+    - 写作：题型用「上海高考写作」。options=[]，correct_answer 一项，120 词左右的范文或要点。不要改成「书面表达」或读后续写。"""
 
 
 def _build_extract_user_text(
     *,
     question_types: list[dict[str, Any]],
     knowledge_tags: list[dict[str, Any]],
+    user_note: str | None = None,
 ) -> str:
     type_lines = (
         "\n".join(f"- id={t['id']} category={t.get('category') or '其他'} name={t['name']}" for t in question_types)
         or "- （无）"
     )
     tag_lines = "\n".join(f"- id={t['id']} name={t['name']}" for t in knowledge_tags) or "- （无）"
+    note = (user_note or "").strip()
+    note_block = ""
+    if note:
+        note_block = f"""
+【用户这次的说明，优先于“把图里的题都识别出来”】
+{note}
+
+必须按这句说明做，但每题仍输出完整字段（stem、options、correct_answer、question_type_name、paper_no），否则后面无法导入：
+- 用户明确只要某几题（如「只要第23、30题」「帮我识别23题和30题」）时，items 里只放这些卷面题，其他题不要输出。题号以卷面印刷序号为准，不要用你自己从 1 开始编的顺序。paper_no 写这个卷面数字。
+- 用户是在说明看哪一栏、答案写在哪里、学生选了什么、这是什么题型时，按说明读图和填答案。句子里顺便出现题号，不要因此丢掉其他题。
+- 没点名范围时，仍识别图中全部题目。
+"""
     return f"""请识别下列英语试卷/题目图片，抽取为结构化题目列表。
-注意：题目前若有明显大题号/序号，请在 stem 中省略，不要保留；大题内部的 1. 2. 3. 小题号要保留。
+注意：题目前若有明显大题号/序号，stem 中省略，但 paper_no 必须写这个数字；大题内部的 1. 2. 3. 小题号要留在 stem。
 注意：stem 不要包含 A/B/C/D 选项列表，选项只写入 options。
 注意：多图为连续试卷页。阅读材料后的 Task 1 / Task 2（含简答与续写）必须与材料合成 1 题，题型用「任务型阅读」，不要拆开。
 
@@ -1653,8 +1706,38 @@ def _build_extract_user_text(
 
 【可选知识点目录】
 {tag_lines}
-
+{note_block}
 请为每题按 1–5 难度口径填写 difficulty，然后返回 raw_text + items JSON。"""
+
+
+def _clean_paper_no(value: Any) -> str | None:
+    """卷面大题号只保留数字。Task 1 这类小题标记不当成卷面题号。"""
+    text = str(value or "").strip()
+    if not text or text.lower() in {"null", "none"}:
+        return None
+    matched = re.match(r"^(?:第\s*)?(\d{1,3})\s*(?:题)?(?:\s|$|[.．、:：)）])?", text)
+    if not matched:
+        return None
+    if re.match(r"^(?:task|exercise)\b", text, re.IGNORECASE):
+        return None
+    return matched.group(1)
+
+
+def _leading_question_label(stem: str) -> str | None:
+    """题干开头的卷面题号，如 61. / 第12题。任务型阅读不取。"""
+    text = (stem or "").strip()
+    if not text:
+        return None
+    matched = re.match(r"^第\s*(\d{1,3})\s*(?:题|小题)?", text)
+    if matched:
+        return matched.group(1)
+    matched = re.match(r"^[（(]\s*(\d{1,3})\s*[)）]", text)
+    if matched:
+        return matched.group(1)
+    matched = re.match(r"^(\d{1,3})\s*[.．、:：)）]", text)
+    if matched:
+        return matched.group(1)
+    return None
 
 
 def _strip_leading_question_number(stem: str) -> str:
@@ -1861,7 +1944,12 @@ def _resolve_ids_from_names(
     except (TypeError, ValueError):
         difficulty_i = None
 
-    stem, options = _separate_stem_and_options(_strip_leading_question_number(str(item.get("stem") or "")), options)
+    raw_stem = str(item.get("stem") or "")
+    stripped_stem = _strip_leading_question_number(raw_stem)
+    paper_no = _clean_paper_no(item.get("paper_no"))
+    if paper_no is None and stripped_stem != raw_stem.strip():
+        paper_no = _leading_question_label(raw_stem)
+    stem, options = _separate_stem_and_options(stripped_stem, options)
 
     return {
         "stem": stem,
@@ -1877,6 +1965,7 @@ def _resolve_ids_from_names(
         "note": (str(item["note"]).strip() if item.get("note") else None) or None,
         "confidence": confidence_f,
         "warnings": warnings,
+        "paper_no": paper_no,
     }
 
 
@@ -1970,8 +2059,16 @@ def _merge_answer_lists(left: Any, right: Any) -> list[Any]:
 def _apply_task_reading_type(item: dict[str, Any], type_by_name: dict[str, int]) -> None:
     from app.services.task_reading import TASK_READING_TYPE_NAME, infer_open_slots, is_task_reading
 
+    from app.services.gaokao_types import clears_options as gaokao_clears_options
+    from app.services.gaokao_types import is_gaokao_type
+    from app.services.zhongkao_types import clears_options, is_zhongkao_type
+
     stem = str(item.get("stem") or "")
     type_name = str(item.get("question_type_name") or "")
+    if is_zhongkao_type(type_name) or is_gaokao_type(type_name):
+        if clears_options(type_name) or gaokao_clears_options(type_name):
+            item["options"] = []
+        return
     if not is_task_reading(stem, type_name):
         return
     if TASK_READING_TYPE_NAME in type_by_name:
@@ -2003,6 +2100,8 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
         looks_like_task_fragment,
         looks_like_task_passage,
     )
+    from app.services.gaokao_types import is_gaokao_type
+    from app.services.zhongkao_types import is_zhongkao_type
 
     merged: list[dict[str, Any]] = []
     for item in items:
@@ -2010,9 +2109,17 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
         if merged:
             prev = merged[-1]
             prev_stem = str(prev.get("stem") or "")
+            named_paper = (
+                is_zhongkao_type(str(item.get("question_type_name") or ""))
+                or is_zhongkao_type(str(prev.get("question_type_name") or ""))
+                or is_gaokao_type(str(item.get("question_type_name") or ""))
+                or is_gaokao_type(str(prev.get("question_type_name") or ""))
+            )
             prev_is_task = looks_like_task_passage(prev_stem) or looks_like_task_fragment(prev_stem)
-            should_merge = prev_is_task and (
-                looks_like_task_fragment(stem) or looks_like_numbered_subquestion(stem)
+            should_merge = (
+                not named_paper
+                and prev_is_task
+                and (looks_like_task_fragment(stem) or looks_like_numbered_subquestion(stem))
             )
             if should_merge:
                 prev["stem"] = prev_stem.rstrip() + "\n\n" + stem.lstrip()
@@ -2029,11 +2136,13 @@ def _merge_task_reading_items(items: list[dict[str, Any]], type_by_name: dict[st
     return merged
 
 
+@tracks_ai("vision_extract", units_arg="images")
 async def extract_questions_from_images(
     *,
     images: list[tuple[str, bytes]],
     question_types: list[dict[str, Any]],
     knowledge_tags: list[dict[str, Any]],
+    user_note: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, str]:
     """用本地/兼容 OpenAI 的视觉大模型直接看图识别错题。
 
@@ -2068,6 +2177,7 @@ async def extract_questions_from_images(
             "text": _build_extract_user_text(
                 question_types=question_types,
                 knowledge_tags=prompt_tags,
+                user_note=user_note,
             ),
         }
     ]
@@ -2200,6 +2310,7 @@ def _match_tag_id(name: str, tag_by_name: dict[str, int]) -> int | None:
     return None
 
 
+@tracks_ai("tag_suggest")
 async def suggest_knowledge_tags(
     *,
     stem: str,
@@ -2330,14 +2441,29 @@ GENERATE_PRACTICE_SYSTEM_PROMPT = """你是资深中学英语命题教师。请�
 8. 听力理解：用文字材料代替录音，stem 写「听下面材料（文本）」+ 短文本 + 问题。
 9. 完形/阅读/七选五：材料宜短（约 80～180 词），小题 3～5 个即可。
 10. stem 只写题干/材料/问题，不要把 A/B/C/D 选项写进 stem；选项只放 options。
-11. 任务型阅读：一篇短文 + Task 1 简答 + Task 2 续写必须是 1 道题。stem 含材料与全部任务；options=[]；correct_answer 按小题数组，最后一项为续写范文或要点。"""
+11. 任务型阅读：一篇短文 + Task 1 简答 + Task 2 续写必须是 1 道题。stem 含材料与全部任务；options=[]；correct_answer 按小题数组，最后一项为续写范文或要点。
+12. 上海新中考语篇语法选择：一篇短文约 8～10 空。options 按空二维数组。correct_answer 按空序填字母。
+13. 上海新中考选词填空：两组五选四。每组词库 5 个词、4 个空，写在对应短文前。options=[]。correct_answer 按空序给词。
+14. 上海新中考词性转换：一篇短文约 6 空，括号给出原词。options=[]。correct_answer 按空序只给变形后的词。
+15. 上海新中考句式表达：一段对话里 3 句需按中文提示补全。options=[]。correct_answer 按句给英文，可接受说法放在同一项。
+16. 上海新中考非连续性文本：一份海报或通知加 4～5 道选择题。options 按小题二维数组。correct_answer 填字母。
+17. 上海新中考六选五：一篇短文 5 个空，options 是 6 个句子。correct_answer 按空序填字母，留一句不用。
+18. 上海新中考回答问题：一篇短文、5 道简答和 1 道约 30 词微写作。options=[]。correct_answer 共 6 项，最后一项是微写作范文或要点。
+19. 上海高考不要出全国卷的七选五、应用文或读后续写。语法填空用「上海高考语法填空」：有提示词只变形，无提示词每空一个虚词，options=[]。
+20. 上海高考十一选十：11 个词选 10 个，每词一次。上海高考六选四：6 句选 4 句。上海高考完形填空、上海高考阅读理解按小题给二维 options。
+21. 上海高考概要写作：60 词以内，options=[]。上海高考中译英：若干中文句子合成 1 题。上海高考写作：120 词左右，options=[]。"""
 
 
 _LONG_FORM_TYPE_KEYWORDS = ("完形", "阅读", "七选五", "任务型", "书面表达", "听力")
 
 
 def _is_long_form_question_type(name: str) -> bool:
+    from app.services.gaokao_types import is_gaokao_type
+    from app.services.zhongkao_types import is_zhongkao_long_form
+
     text = name or ""
+    if is_zhongkao_long_form(text) or is_gaokao_type(text):
+        return True
     return any(k in text for k in _LONG_FORM_TYPE_KEYWORDS)
 
 
@@ -2414,8 +2540,13 @@ def _normalize_generated_practice_item(
     if isinstance(payload.get("knowledge_tag_names"), str):
         payload["knowledge_tag_names"] = [payload["knowledge_tag_names"]]
     normalized = _resolve_ids_from_names(payload, type_by_name=type_by_name, tag_by_name=tag_by_name)
+    from app.services.gaokao_types import clears_options as gaokao_clears_options
+    from app.services.zhongkao_types import clears_options
+
     if not normalized["stem"]:
         return None
+    if clears_options(question_type_name) or gaokao_clears_options(question_type_name):
+        normalized["options"] = []
     normalized["question_type_id"] = question_type_id
     normalized["question_type_name"] = question_type_name
     normalized["source"] = GENERATE_PRACTICE_SOURCE
@@ -2425,6 +2556,7 @@ def _normalize_generated_practice_item(
     return normalized
 
 
+@tracks_ai("practice_generate", units_arg="count", model_index=1)
 async def generate_practice_questions(
     *,
     question_type_id: int,

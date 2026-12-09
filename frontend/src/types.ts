@@ -1,6 +1,6 @@
 export type ReviewStatus = "not_reviewed" | "reviewed" | "mastered";
 export type ErrorRateLevel = "high" | "medium" | "low";
-export type IngestSource = "manual" | "ocr" | "ai";
+export type IngestSource = "manual" | "ocr" | "ai" | "chat";
 export type UserRole = "superadmin" | "org_admin" | "teacher" | "student";
 export type ClaimRequestStatus = "pending" | "approved" | "rejected";
 export type UserAssignmentStatus = "assigned" | "in_progress" | "submitted" | "graded";
@@ -151,6 +151,41 @@ export interface ActivityLog {
 export interface ActivityLogListResponse {
   total: number;
   items: ActivityLog[];
+}
+
+export interface AiUsageFeatureStat {
+  feature: string;
+  label: string;
+  calls: number;
+  ok_count: number;
+  failed_count: number;
+  units: number;
+}
+
+export interface AiUsageBucket {
+  key: string;
+  label: string;
+  calls: number;
+  ok_count: number;
+  failed_count: number;
+}
+
+export interface AiUsageUserStat {
+  rank: number;
+  actor_username?: string | null;
+  calls: number;
+  ok_count: number;
+}
+
+export interface AiUsageSummary {
+  grain: "total" | "week" | "day" | string;
+  actor_username?: string | null;
+  total: number;
+  ok_count: number;
+  failed_count: number;
+  buckets: AiUsageBucket[];
+  by_feature: AiUsageFeatureStat[];
+  ranking: AiUsageUserStat[];
 }
 
 export interface WrongQuestionListResponse {
